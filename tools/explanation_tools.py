@@ -35,5 +35,51 @@ def explain_stock_score(stock: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "total_score": stock.get("score"),
         "reasons": reasons,
+        "technical_notes": _technical_notes(factors),
         "rule_version": "v1",
     }
+
+
+def _fmt_number(value: Any, digits: int) -> str:
+    if value is None:
+        return "无数据"
+    return f"{float(value):.{digits}f}"
+
+
+def _cross_label(value: Any) -> str:
+    labels = {"golden": "金叉", "dead": "死叉", "none": "无交叉"}
+    if value in labels:
+        return labels[value]
+    if value is None:
+        return "无数据"
+    return str(value)
+
+
+def _has_any(factors: Dict[str, Any], fields: List[str]) -> bool:
+    return any(field in factors for field in fields)
+
+
+def _technical_notes(factors: Dict[str, Any]) -> List[str]:
+    """描述已经算好的 MACD、RSI、KDJ。这些句子不改变总分。"""
+    notes: List[str] = []
+    if _has_any(factors, ["macd_dif", "macd_dea", "macd_hist", "macd_cross"]):
+        notes.append(
+            "MACD DIF "
+            f"{_fmt_number(factors.get('macd_dif'), 4)}，DEA "
+            f"{_fmt_number(factors.get('macd_dea'), 4)}，柱 "
+            f"{_fmt_number(factors.get('macd_hist'), 4)}，"
+            f"{_cross_label(factors.get('macd_cross'))}。不计入总分。"
+        )
+    if "rsi6" in factors:
+        notes.append(
+            f"RSI6 {_fmt_number(factors.get('rsi6'), 2)}。不计入总分。"
+        )
+    if _has_any(factors, ["kdj_k", "kdj_d", "kdj_j", "kdj_cross"]):
+        notes.append(
+            "KDJ K "
+            f"{_fmt_number(factors.get('kdj_k'), 2)}，D "
+            f"{_fmt_number(factors.get('kdj_d'), 2)}，J "
+            f"{_fmt_number(factors.get('kdj_j'), 2)}，"
+            f"{_cross_label(factors.get('kdj_cross'))}。不计入总分。"
+        )
+    return notes
