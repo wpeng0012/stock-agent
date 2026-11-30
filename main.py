@@ -1,7 +1,7 @@
 import json
 
+from crew_app.stock_crew import run_stock_crew
 from services.run_store import create_run_id, save_run
-from workflow.graph import stock_graph
 
 
 def run_pipeline(
@@ -10,20 +10,16 @@ def run_pipeline(
     top_n=10
 ):
     run_id = create_run_id()
-
-    result = stock_graph.invoke({
-        "query": query,
-        "as_of": as_of,
-        "top_n": top_n
-    })
-
+    result = run_stock_crew(
+        query=query,
+        as_of=as_of,
+        top_n=top_n,
+    )
     result["run_id"] = run_id
-
     save_run(
         run_id=run_id,
         result=result
     )
-
     return result
 
 
