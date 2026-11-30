@@ -23,6 +23,12 @@ TECHNICAL_OUTPUT_FIELDS = [
     "relative_strength_5d", "relative_strength_20d",
 ]
 
+# 已计算的指标。查询始终返回这些键；评分仍不使用它们。
+MACD_RSI_KDJ_FIELDS = [
+    "macd_dif", "macd_dea", "macd_hist", "macd_cross",
+    "rsi6", "kdj_k", "kdj_d", "kdj_j", "kdj_cross",
+]
+
 
 def _json_value(value):
     if pd.isna(value):
@@ -32,6 +38,17 @@ def _json_value(value):
     if isinstance(value, bool):
         return value
     return float(value)
+
+
+def _macd_rsi_kdj(row) -> Dict[str, Any]:
+    """固定返回 MACD、RSI、KDJ。列不存在或为空时给 None，不参与评分。"""
+    values: Dict[str, Any] = {}
+    for field in MACD_RSI_KDJ_FIELDS:
+        if field not in row.index:
+            values[field] = None
+        else:
+            values[field] = _json_value(row[field])
+    return values
 
 
 def resolve_stock(
@@ -139,5 +156,6 @@ def query_stock(
                 for field in TECHNICAL_OUTPUT_FIELDS
                 if field in row.index
             },
+            **_macd_rsi_kdj(row),
         },
     }
