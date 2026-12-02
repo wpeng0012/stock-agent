@@ -1,5 +1,6 @@
 import os
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 import requests
@@ -67,7 +68,7 @@ def search_news_tavily(
     max_items: int = 5,
     timeout_seconds: int = 15,
 ) -> Dict[str, Any]:
-    load_dotenv()
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env")
     api_key = os.getenv("TAVILY_API_KEY")
     if not api_key:
         return {"status": "unavailable", "records": [], "error": "未配置TAVILY_API_KEY"}

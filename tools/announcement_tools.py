@@ -9,6 +9,7 @@ def fetch_announcements(
     start_date: str,
     end_date: str,
     category: str = "",
+    keyword: str = "",
     max_items: int = 50,
     timeout_seconds: int = 15,
 ) -> Dict[str, Any]:
@@ -23,7 +24,7 @@ def fetch_announcements(
         {
             "symbol": code,
             "market": "沪深京",
-            "keyword": "",
+            "keyword": keyword,
             "category": category,
             "start_date": start.replace("-", ""),
             "end_date": end.replace("-", ""),

@@ -5,8 +5,9 @@ from pydantic import BaseModel, Field
 
 from main import run_pipeline
 from services.run_store import create_run_id, load_run, save_run
-from tools.stock_query_tools import query_stock
-from tools.explanation_tools import explain_stock_score
+from agent.market_agent import run_market_agent
+from agent.stock_report import run_stock_report
+from tools.fundamental_tools import query_fundamentals
 from datetime import date
 from services.event_research_service import run_event_research
 
@@ -28,6 +29,11 @@ class StockQueryRequest(BaseModel):
     explain: bool = False
 
 
+class FundamentalRequest(BaseModel):
+    stock: str = Field(min_length=1)
+    as_of: Optional[date] = None
+
+
 class EventResearchRequest(BaseModel):
     stock: str = Field(min_length=1)
     start_date: Optional[date] = None
@@ -47,15 +53,40 @@ def research_stocks(request: ResearchRequest):
 @router.post("/query")
 def query_single_stock(request: StockQueryRequest):
     run_id = create_run_id()
-    result = query_stock(
+    result = run_market_agent(
         stock=request.stock,
         as_of=str(request.as_of) if request.as_of else None,
+        explain=request.explain,
     )
     result["run_id"] = run_id
     result["task_type"] = "stock_query"
     result["explain_requested"] = request.explain
-    if request.explain and result.get("status") == "completed":
-        result["explanation"] = explain_stock_score(result)
+    save_run(run_id=run_id, result=result)
+    return result
+
+
+@router.post("/report")
+def report_single_stock(request: StockQueryRequest):
+    run_id = create_run_id()
+    result = run_stock_report(
+        stock=request.stock,
+        as_of=str(request.as_of) if request.as_of else None,
+        explain=request.explain,
+    )
+    result["run_id"] = run_id
+    save_run(run_id=run_id, result=result)
+    return result
+
+
+@router.post("/fundamentals")
+def query_stock_fundamentals(request: FundamentalRequest):
+    run_id = create_run_id()
+    result = query_fundamentals(
+        stock=request.stock,
+        as_of=str(request.as_of) if request.as_of else None,
+    )
+    result["run_id"] = run_id
+    result["task_type"] = "fundamental"
     save_run(run_id=run_id, result=result)
     return result
 
