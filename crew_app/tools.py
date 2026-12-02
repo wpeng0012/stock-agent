@@ -7,7 +7,7 @@ from crew_app.context import current_request, record, snapshot
 from tools.fundamental_tools import query_fundamentals
 from tools.review_tools import review_results
 from tools.screening_tools import screen_candidates
-from tools.stock_query_tools import query_stock
+from agent.market_agent import run_market_agent
 
 
 def _dump(tool_name: str, result: Dict[str, Any]) -> str:
@@ -39,7 +39,7 @@ def screen_stocks(as_of: str = "", top_n: int = 10) -> str:
 def query_one_stock(stock: str, as_of: str = "") -> str:
     """查询一只股票的分数、分项和已经算好的 MACD、RSI、KDJ。"""
     try:
-        result = query_stock(stock=stock, as_of=_as_of(as_of))
+        result = run_market_agent(stock=stock, as_of=_as_of(as_of))
     except Exception as exc:
         result = {"status": "no_data", "message": f"{type(exc).__name__}: {exc}"}
     return _dump("query_stock", result)

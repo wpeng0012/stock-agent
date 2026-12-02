@@ -5,8 +5,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from runtime.model import get_deepseek_model
-from services.event_classification_service import build_evidence
+from services.event_classification_service import build_evidence, classify_event
 from services.research_collection_service import collect_research_sources
+from tools.announcement_facts import extract_key_figures
+from tools.announcement_tools import fetch_announcements
 from tools.document_tools import extract_pdf_text, resolve_cninfo_pdf, temporary_pdf
 from tools.stock_query_tools import resolve_stock
 
@@ -25,9 +27,22 @@ def _load_skill_instructions() -> str:
     return f"{skill}\n\n{policy}"
 
 
-def _enrich_material_announcements(evidence: List[Dict[str, Any]], max_documents: int = 2):
+def _enrich_material_announcements(evidence: List[Dict[str, Any]], max_documents: int = 4):
+    def rank(item: Dict[str, Any]) -> int:
+        title = item.get("title") or ""
+        if "减持股份结果" in title:
+            return 0
+        if "发行股票预案" in title:
+            return 1
+        if item.get("event_type") == "holder_change":
+            return 2
+        if item.get("event_type") == "private_placement":
+            return 3
+        return 9
+
+    ordered = sorted(evidence, key=rank)
     enriched = 0
-    for item in evidence:
+    for item in ordered:
         if enriched >= max_documents:
             break
         if item["source_level"] != 1 or item["event_type"] not in PDF_EVENT_TYPES:
@@ -40,6 +55,10 @@ def _enrich_material_announcements(evidence: List[Dict[str, Any]], max_documents
             with temporary_pdf(pdf_url) as path:
                 text = extract_pdf_text(path)
             if text:
+                figures = extract_key_figures(item["event_type"], text)
+                if figures:
+                    item.setdefault("facts", {})["key_figures"] = figures
+                    text = f"{figures}\n{text}"
                 item["document_excerpt"] = text[:1500]
                 item["document_url"] = pdf_url
                 enriched += 1
@@ -92,6 +111,7 @@ def _analyze(evidence: List[Dict[str, Any]], gaps: List[str]) -> Dict[str, Any]:
 正式公告高于董秘问答，董秘问答高于新闻。计划不等于完成，解禁不等于减持。
 每个事件结论必须填写真实 evidence_ids。影响只能是 positive、negative、neutral、uncertain；
 期限只能是 short_term、medium_term、long_term、unknown。不要给出买卖建议。
+如果某条证据的 facts.key_figures 不为空，引用它的 fact 必须保留其中的股数、比例和金额原值，不要改成大约数。
 
 证据：
 {json.dumps(compact, ensure_ascii=False)}
@@ -122,6 +142,72 @@ def _analyze(evidence: List[Dict[str, Any]], gaps: List[str]) -> Dict[str, Any]:
     return report
 
 
+def _pin_key_filings(
+    evidence: List[Dict[str, Any]], collected: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """30条上限会挤掉窗口外的发行预案。这两类标题始终保留。"""
+    present = {item.get("source_url") for item in evidence}
+    extras = []
+    records = collected.get("sources", {}).get("announcements", {}).get("records", [])
+    for record in records:
+        title = re.sub(r"<[^>]+>", "", str(record.get("title") or ""))
+        if "减持股份结果" not in title and "发行股票预案" not in title:
+            continue
+        url = record.get("source_url")
+        if not url or url in present:
+            continue
+        classified = classify_event(title)
+        extras.append({
+            "source_key": "announcements",
+            "source_level": record.get("source_level", 1),
+            "source_name": record.get("source_name"),
+            "source_url": url,
+            "published_at": record.get("published_at"),
+            "title": title,
+            "summary": record.get("summary") or "",
+            "event_type": classified["event_type"],
+            "importance": classified["importance"],
+            "facts": {
+                key: value for key, value in record.items()
+                if key not in {"summary", "title", "source_url"} and value is not None
+            },
+        })
+        present.add(url)
+    if not extras:
+        return evidence
+    merged = (extras + evidence)[:30]
+    for index, item in enumerate(merged, start=1):
+        item["evidence_id"] = f"E{index:03d}"
+    return merged
+
+
+def _supplement_key_filings(collected: Dict[str, Any], stock_code: str, end_date: str):
+    """补抓研究窗口外仍有效的减持结果和发行预案，最多各保留匹配标题。"""
+    end = datetime.strptime(end_date, "%Y-%m-%d").date()
+    start = (end - timedelta(days=180)).isoformat()
+    announcements = collected.setdefault("sources", {}).setdefault(
+        "announcements", {"status": "completed", "records": []}
+    )
+    records = announcements.setdefault("records", [])
+    seen = {item.get("source_url") for item in records}
+    targets = (("减持", "减持股份结果"), ("发行预案", "发行股票预案"))
+    for keyword, required in targets:
+        try:
+            fetched = fetch_announcements(
+                stock_code, start, end_date, keyword=keyword, max_items=10,
+            )
+        except Exception:
+            continue
+        for record in fetched.get("records", []):
+            title = re.sub(r"<[^>]+>", "", str(record.get("title") or ""))
+            record["title"] = title
+            url = record.get("source_url")
+            if required not in title or not url or url in seen:
+                continue
+            records.append(record)
+            seen.add(url)
+
+
 def run_event_research(
     stock_code: str,
     stock_name: Optional[str] = None,
@@ -139,7 +225,8 @@ def run_event_research(
         datetime.strptime(end, "%Y-%m-%d").date() - timedelta(days=7)
     ).isoformat()
     collected = collect_research_sources(code, name, start, end)
-    evidence = build_evidence(collected["sources"])
+    _supplement_key_filings(collected, code, end)
+    evidence = _pin_key_filings(build_evidence(collected["sources"]), collected)
     _enrich_material_announcements(evidence)
     gaps = [
         f"{key}: {source.get('error', source.get('status'))}"
