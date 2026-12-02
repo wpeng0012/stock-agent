@@ -22,11 +22,20 @@ def main():
     original_model = graph_module.get_deepseek_model
     original_research = graph_module.run_event_research
     original_quant = graph_module.run_quant_agent
+    original_report = graph_module.run_stock_report
     graph_module.get_deepseek_model = lambda: FakeModel()
     graph_module.run_event_research = lambda **kwargs: {
         "status": "completed",
         "task_type": "event_research",
         "stock_code": kwargs["stock_code"],
+    }
+    graph_module.run_stock_report = lambda **kwargs: {
+        "status": "completed",
+        "task_type": "stock_report",
+        "code": kwargs.get("stock") or "000001",
+        "name": "平安银行",
+        "score": 60,
+        "score_source": "market",
     }
     graph_module.run_quant_agent = lambda **kwargs: {
         "status": "completed",
@@ -72,7 +81,8 @@ def main():
         screen_research_result = graph_module.quant_node(screen_research_state)
         assert screen_research_result["result"]["task_type"] == "screen_research"
         assert len(screen_research_result["result"]["research_results"]) == 3
-        assert query_result["result"]["task_type"] == "stock_query"
+        assert query_result["result"]["task_type"] == "stock_report"
+        assert query_result["result"]["score_source"] == "market"
 
         print("通过：筛选请求进入screen任务")
         print("通过：个股请求提取代码")
@@ -81,6 +91,7 @@ def main():
         graph_module.get_deepseek_model = original_model
         graph_module.run_event_research = original_research
         graph_module.run_quant_agent = original_quant
+        graph_module.run_stock_report = original_report
 
 
 if __name__ == "__main__":
