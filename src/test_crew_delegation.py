@@ -14,6 +14,7 @@ os.environ["CREWAI_TRACING_ENABLED"] = "false"
 import pandas as pd
 from crewai import LLM
 
+import crew_app.tools as crew_tools
 import tools.screening_tools as screening_tools
 import tools.stock_query_tools as stock_query_tools
 from crew_app.stock_crew import run_stock_crew
@@ -24,7 +25,7 @@ FACTORS = BASE_DIR / "output" / "test_crew_factors.csv"
 CASES = [
     ("今天有哪些短线候选？", {"量化专家"}, {"研究专家", "基本面专家", "复核专家"}),
     ("研究000001最近的新闻公告。", {"研究专家"}, {"量化专家", "基本面专家", "复核专家"}),
-    ("000001能不能做短线，公告也看一下。", {"量化专家", "研究专家"}, {"基本面专家"}),
+    ("000001能不能做短线，公告也看一下。", {"量化专家"}, {"研究专家", "基本面专家", "复核专家"}),
 ]
 
 
@@ -47,6 +48,8 @@ def main():
     original_query = stock_query_tools.FACTOR_FILE
     screening_tools.FACTOR_FILE = FACTORS
     stock_query_tools.FACTOR_FILE = FACTORS
+    original_context = crew_tools.attach_screen_context
+    crew_tools.attach_screen_context = lambda result, **kwargs: result
     stub = OpenAIStub()
     base_url = stub.start()
     try:
@@ -68,6 +71,7 @@ def main():
         stub.stop()
         screening_tools.FACTOR_FILE = original_screen
         stock_query_tools.FACTOR_FILE = original_query
+        crew_tools.attach_screen_context = original_context
         FACTORS.unlink(missing_ok=True)
 
 

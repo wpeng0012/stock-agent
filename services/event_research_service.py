@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from runtime.model import get_deepseek_model
 from services.event_classification_service import build_evidence, classify_event
+from services.financial_period_service import report_period_from_title
 from services.research_collection_service import collect_research_sources
 from tools.announcement_facts import extract_key_figures
 from tools.announcement_tools import fetch_announcements
@@ -27,32 +28,56 @@ def _load_skill_instructions() -> str:
     return f"{skill}\n\n{policy}"
 
 
-def _enrich_material_announcements(evidence: List[Dict[str, Any]], max_documents: int = 4):
-    def rank(item: Dict[str, Any]) -> int:
-        title = item.get("title") or ""
-        if "减持股份结果" in title:
-            return 0
-        if "发行股票预案" in title:
-            return 1
-        if item.get("event_type") == "holder_change":
-            return 2
-        if item.get("event_type") == "private_placement":
-            return 3
-        return 9
+def _pdf_rank(item: Dict[str, Any]) -> int:
+    title = item.get("title") or ""
+    if "减持股份结果" in title:
+        return 0
+    if "发行股票预案" in title and "提示性公告" not in title:
+        return 1
+    if report_period_from_title(title):
+        return 2
+    if "回购注销" in title and "限制性股票" in title:
+        return 3
+    if item.get("event_type") == "holder_change":
+        return 4
+    if "质押延期购回" in title:
+        return 5
+    if "获得政府补助" in title:
+        return 6
+    if item.get("event_type") == "private_placement":
+        return 7
+    return 9
 
-    ordered = sorted(evidence, key=rank)
+
+def _reads_announcement_pdf(item: Dict[str, Any]) -> bool:
+    if item.get("source_level") != 1:
+        return False
+    title = item.get("title") or ""
+    if any(word in title for word in ("法律意见", "财务顾问", "通知债权人", "提示性公告")):
+        return False
+    if report_period_from_title(title):
+        return True
+    if "质押延期购回" in title or "获得政府补助" in title:
+        return True
+    return item.get("event_type") in PDF_EVENT_TYPES
+
+
+def _enrich_material_announcements(evidence: List[Dict[str, Any]], max_documents: int = 6):
+    by_date = sorted(evidence, key=lambda item: str(item.get("published_at") or ""), reverse=True)
+    ordered = sorted(by_date, key=_pdf_rank)
     enriched = 0
     for item in ordered:
         if enriched >= max_documents:
             break
-        if item["source_level"] != 1 or item["event_type"] not in PDF_EVENT_TYPES:
+        if not _reads_announcement_pdf(item):
             continue
         url = item.get("source_url")
         if not url:
             continue
         try:
             pdf_url = resolve_cninfo_pdf(url)
-            with temporary_pdf(pdf_url) as path:
+            limit = 20 * 1024 * 1024 if report_period_from_title(item.get("title") or "") else 10 * 1024 * 1024
+            with temporary_pdf(pdf_url, max_bytes=limit) as path:
                 text = extract_pdf_text(path)
             if text:
                 figures = extract_key_figures(item["event_type"], text)

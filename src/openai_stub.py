@@ -91,11 +91,18 @@ class OpenAIStub:
 
 def _plan(query: str):
     steps = []
-    if any(word in query for word in ("筛选", "候选", "能不能做短线")):
+    wants_quant = any(word in query for word in ("筛选", "候选", "能不能做短线"))
+    only_research = (
+        any(word in query for word in ("公告", "新闻", "研究"))
+        and "能不能做短线" not in query
+        and not any(word in query for word in ("筛选", "候选"))
+    )
+    only_fundamental = any(word in query for word in ("估值", "财务", "基本面"))
+    if wants_quant:
         steps.append(("量化专家", "处理量化问题：" + query))
-    if any(word in query for word in ("公告", "新闻", "研究")):
+    if only_research:
         steps.append(("研究专家", "处理公告新闻：" + query))
-    if any(word in query for word in ("估值", "财务", "基本面")):
+    if only_fundamental:
         steps.append(("基本面专家", "处理基本面：" + query))
     return steps
 

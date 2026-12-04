@@ -3,11 +3,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional
 
 import akshare as ak
 import numpy as np
 import pandas as pd
+import requests
 
 
 PRICE_COLUMNS = ["open", "close", "high", "low", "volume", "amount", "turnover"]
@@ -40,6 +41,122 @@ def normalize_market_data(df: pd.DataFrame) -> pd.DataFrame:
     if result.duplicated(["code", "date"]).any():
         raise ValueError("存在重复股票日期")
     return result.sort_values(["code", "date"]).reset_index(drop=True)
+
+
+def _tx_symbol(code: str) -> str:
+    text = str(code).zfill(6)
+    if text.startswith(("600", "601", "603", "605", "688", "689", "900")):
+        return "sh" + text
+    if text.startswith(("43", "44", "83", "87", "88", "92")):
+        return "bj" + text
+    return "sz" + text
+
+
+def _tx_volume_multiplier(symbol: str) -> int:
+    """腾讯快照里，科创板成交量已经是股，其余是手。"""
+    if symbol.startswith(("sh688", "sh689")):
+        return 1
+    return 100
+
+
+def _next_weekday(day: str) -> str:
+    current = datetime.strptime(str(day)[:10], "%Y-%m-%d").date() + timedelta(days=1)
+    while current.weekday() >= 5:
+        current += timedelta(days=1)
+    return current.isoformat()
+
+
+def parse_tencent_quote(line: str) -> Optional[Dict[str, Any]]:
+    """把一条腾讯批量快照转成和日线相同的单位。"""
+    if '="' not in line or "~" not in line:
+        return None
+    symbol = line.split("=", 1)[0].rsplit("_", 1)[-1].strip().lower()
+    payload = line.split('="', 1)[1].rsplit('"', 1)[0]
+    fields = payload.split("~")
+    if len(fields) < 39 or not fields[2]:
+        return None
+    stamp = fields[30]
+    if len(stamp) < 8 or not stamp[:8].isdigit():
+        return None
+    try:
+        amount_text = fields[35].split("/")
+        if len(amount_text) >= 3 and amount_text[2]:
+            amount = float(amount_text[2])
+        else:
+            amount = float(fields[37]) * 10000
+        volume = float(fields[36] or fields[6]) * _tx_volume_multiplier(symbol)
+        turnover = float(fields[38]) / 100
+        quote = {
+            "code": str(fields[2]).zfill(6),
+            "date": f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}",
+            "open": float(fields[5]),
+            "close": float(fields[3]),
+            "high": float(fields[33]),
+            "low": float(fields[34]),
+            "volume": volume,
+            "amount": amount,
+            "turnover": turnover,
+            "previous_close": float(fields[4]),
+        }
+    except (TypeError, ValueError):
+        return None
+    return quote
+
+
+def fetch_batch_quotes(codes: List[str], timeout: int = 15) -> Dict[str, Dict[str, Any]]:
+    """一次请求多只股票的收盘快照。某一批失败时，这些股票留待单只日线。"""
+    found: Dict[str, Dict[str, Any]] = {}
+    session = requests.Session()
+    headers = {"Referer": "https://gu.qq.com"}
+    ordered = [str(code).zfill(6) for code in codes]
+    for start in range(0, len(ordered), 60):
+        chunk = ordered[start:start + 60]
+        url = "https://qt.gtimg.cn/q=" + ",".join(_tx_symbol(code) for code in chunk)
+        try:
+            response = session.get(url, headers=headers, timeout=timeout)
+            response.encoding = "gbk"
+            response.raise_for_status()
+        except Exception:
+            continue
+        for line in response.text.split(";"):
+            parsed = parse_tencent_quote(line)
+            if parsed:
+                found[parsed["code"]] = parsed
+    return found
+
+
+def _accept_batch_bar(
+    old: pd.DataFrame,
+    quote: Optional[Dict[str, Any]],
+    session: str,
+) -> Optional[pd.DataFrame]:
+    """只接受紧接上一个交易日、昨收和本地收盘一致、成交量单位说得通的快照。"""
+    if not quote or quote.get("date") != session:
+        return None
+    if _next_weekday(str(old["date"].max())) != session:
+        return None
+    last = old.sort_values("date").iloc[-1]
+    if not np.isclose(float(quote["previous_close"]), float(last["close"]), rtol=1e-6, atol=1e-4):
+        return None
+    if float(quote["volume"]) > 0:
+        vwap = float(quote["amount"]) / float(quote["volume"])
+        if vwap < float(quote["low"]) * 0.99 or vwap > float(quote["high"]) * 1.01:
+            return None
+    row = pd.DataFrame([{
+        "code": str(last["code"]).zfill(6),
+        "date": quote["date"],
+        "open": quote["open"],
+        "close": quote["close"],
+        "high": quote["high"],
+        "low": quote["low"],
+        "volume": quote["volume"],
+        "amount": quote["amount"],
+        "turnover": quote["turnover"],
+    }])
+    try:
+        return normalize_market_data(row)
+    except ValueError:
+        return None
 
 
 def fetch_history(code: str, start_date: str, retries: int = 2) -> pd.DataFrame:
@@ -97,6 +214,45 @@ def _align_volume_unit(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
     return old
 
 
+def _last_complete_session(now: datetime = None) -> str:
+    """最近一个已收盘的工作日。15:05 前不含当天。"""
+    current = now or datetime.now()
+    day = current.date()
+    if current.strftime("%H:%M") < "15:05":
+        day = day - timedelta(days=1)
+    while day.weekday() >= 5:
+        day = day - timedelta(days=1)
+    return day.isoformat()
+
+
+def _write_part(frame: pd.DataFrame, part_file: Path):
+    temporary_part = part_file.with_suffix(".tmp")
+    frame.to_csv(temporary_part, index=False, encoding="utf-8-sig")
+    temporary_part.replace(part_file)
+
+
+def _success_detail(
+    code: str,
+    old: pd.DataFrame,
+    merged: pd.DataFrame,
+    overlap_rows: int,
+    volume_scaled: bool,
+    skipped: bool,
+) -> Dict[str, Any]:
+    return {
+        "code": code,
+        "status": "success",
+        "old_latest": str(old["date"].max()),
+        "new_latest": str(merged["date"].max()),
+        "old_rows": len(old),
+        "new_rows": len(merged),
+        "added_rows": len(merged) - len(old),
+        "overlap_rows": overlap_rows,
+        "volume_scaled": volume_scaled,
+        "skipped": skipped,
+    }
+
+
 def _drop_incomplete_session(frame: pd.DataFrame) -> pd.DataFrame:
     """15:05 前丢掉当天未收盘的K线，正式批次只用完整交易日。"""
     now = datetime.now()
@@ -116,35 +272,44 @@ def _update_one_stock(
     source: pd.DataFrame,
     code: str,
     part_file: Path,
+    quotes: Optional[Dict[str, Dict[str, Any]]] = None,
 ):
     old = normalize_market_data(source.loc[source["code"] == code])
     if old.empty:
         raise ValueError("本地没有该股票历史数据")
+    old_latest = str(old["date"].max())
+    session = _last_complete_session()
+    if old_latest >= session:
+        _write_part(old, part_file)
+        return _success_detail(code, old, old, overlap_rows=0, volume_scaled=False, skipped=True)
+    batch_bar = _accept_batch_bar(old, (quotes or {}).get(code), session)
+    if batch_bar is not None:
+        merged = merge_history(old, batch_bar)
+        _write_part(merged, part_file)
+        detail = _success_detail(
+            code, old, merged, overlap_rows=0, volume_scaled=False, skipped=False,
+        )
+        detail["quote_source"] = "tencent_batch"
+        return detail
     start_date = (
-        pd.Timestamp(old["date"].max()) - timedelta(days=14)
+        pd.Timestamp(old_latest) - timedelta(days=7)
     ).strftime("%Y%m%d")
     new = _drop_incomplete_session(fetch_history(code, start_date))
+    original_volume = old["volume"].copy()
     old = _align_volume_unit(old, new)
+    volume_scaled = not original_volume.equals(old["volume"])
     overlap_rows = check_overlap(old, new)
     merged = merge_history(old, new)
     pd.testing.assert_frame_equal(merged, merge_history(merged, new))
     if not set(old["date"]).issubset(set(merged["date"])):
         raise AssertionError("历史日期没有完整保留")
 
-    temporary_part = part_file.with_suffix(".tmp")
-    merged.to_csv(temporary_part, index=False, encoding="utf-8-sig")
-    temporary_part.replace(part_file)
-    detail = {
-        "code": code,
-        "status": "success",
-        "old_latest": old["date"].max(),
-        "new_latest": merged["date"].max(),
-        "old_rows": len(old),
-        "new_rows": len(merged),
-        "added_rows": len(merged) - len(old),
-        "overlap_rows": overlap_rows,
-    }
-    return detail, merged
+    _write_part(merged, part_file)
+    detail = _success_detail(
+        code, old, merged, overlap_rows, volume_scaled, skipped=False,
+    )
+    detail["quote_source"] = "tencent_hist"
+    return detail
 
 
 def update_market_preview(
@@ -155,13 +320,13 @@ def update_market_preview(
     parts_dir: Path = None,
     previous_details: List[Dict[str, Any]] = None,
     max_workers: int = 5,
+    quote_fetcher=None,
 ) -> Dict[str, Any]:
     if max_workers < 1 or max_workers > 10:
         raise ValueError("max_workers必须在1到10之间")
     source = pd.read_csv(source_file, dtype={"code": str})
     source["code"] = source["code"].str.zfill(6)
     selected_codes = list(dict.fromkeys(str(code).zfill(6) for code in codes))
-    results: List[pd.DataFrame] = []
     details: List[Dict[str, Any]] = []
     parts_dir = parts_dir or preview_file.parent / "market_update_parts"
     parts_dir.mkdir(parents=True, exist_ok=True)
@@ -195,31 +360,37 @@ def update_market_preview(
         part_file = parts_dir / f"{code}.csv"
         previous = previous_by_code.get(code)
         if previous and previous.get("status") == "success" and part_file.exists():
-            merged = normalize_market_data(
-                pd.read_csv(part_file, dtype={"code": str})
-            )
-            results.append(merged)
             detail = dict(previous)
             detail["resumed"] = True
             details.append(detail)
             print(f"跳过已完成 {code}")
-            write_checkpoint()
+            if len(details) % 25 == 0:
+                write_checkpoint()
             continue
         pending_codes.append(code)
+
+    latest_by_code = source.groupby("code")["date"].max().astype(str).to_dict()
+    session = _last_complete_session()
+    one_step = [
+        code for code in pending_codes
+        if code in latest_by_code and _next_weekday(latest_by_code[code]) == session
+    ]
+    fetch_quotes = quote_fetcher or fetch_batch_quotes
+    quotes = fetch_quotes(one_step) if one_step else {}
+    print(f"批量快照 {len(quotes)} 只，只差一个交易日的有 {len(one_step)} 只")
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         tasks = {}
         for code in pending_codes:
             print(f"提交更新 {code}")
             part_file = parts_dir / f"{code}.csv"
-            future = executor.submit(_update_one_stock, source, code, part_file)
+            future = executor.submit(_update_one_stock, source, code, part_file, quotes)
             tasks[future] = code
 
         for future in as_completed(tasks):
             code = tasks[future]
             try:
-                detail, merged = future.result()
-                results.append(merged)
+                detail = future.result()
                 print(
                     f"成功 {code}：{detail['old_latest']} → "
                     f"{detail['new_latest']}，新增 {detail['added_rows']} 条"
@@ -233,7 +404,8 @@ def update_market_preview(
                 }
                 print(f"失败 {code}：{type(exc).__name__}: {exc}")
             details.append(detail)
-            write_checkpoint()
+            if len(details) % 25 == 0:
+                write_checkpoint()
 
     detail_order = {code: index for index, code in enumerate(selected_codes)}
     details.sort(key=lambda item: detail_order[item["code"]])
@@ -262,15 +434,41 @@ def update_market_preview(
         "failed": failed,
         "batch_latest": batch_latest,
         "stale_codes": stale_codes,
-        "preview_published": failed == 0 and succeeded > 0,
+        "preview_published": succeeded > 0,
+        "publish_mode": "append",
+        "failed_codes": [
+            item["code"] for item in details if item["status"] != "success"
+        ],
+        "replace_codes": [
+            item["code"] for item in details
+            if item["status"] == "success" and item.get("volume_scaled")
+        ],
+        "parts_dir": str(parts_dir),
         "details": details,
     }
+    if report["preview_published"]:
+        _write_price_delta(preview_file, parts_dir, details)
     report_file.parent.mkdir(parents=True, exist_ok=True)
     report_file.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    if report["preview_published"]:
-        preview = normalize_market_data(pd.concat(results, ignore_index=True))
-        temporary = preview_file.with_suffix(".tmp")
-        preview.to_csv(temporary, index=False, encoding="utf-8-sig")
-        temporary.replace(preview_file)
     return report
+
+
+def _write_price_delta(preview_file: Path, parts_dir: Path, details: List[Dict[str, Any]]):
+    """只写出成功股票的新交易日。成交量单位被改正的股票留待整段替换。"""
+    frames = []
+    for item in details:
+        if item.get("status") != "success" or item.get("volume_scaled"):
+            continue
+        if int(item.get("added_rows") or 0) <= 0:
+            continue
+        part = pd.read_csv(parts_dir / f"{item['code']}.csv", dtype={"code": str})
+        added = part.loc[part["date"].astype(str) > str(item["old_latest"])]
+        if not added.empty:
+            frames.append(added)
+    preview = (
+        normalize_market_data(pd.concat(frames, ignore_index=True))
+        if frames else pd.DataFrame(columns=COLUMNS)
+    )
+    temporary = preview_file.with_suffix(".tmp")
+    preview.to_csv(temporary, index=False, encoding="utf-8-sig")
+    temporary.replace(preview_file)

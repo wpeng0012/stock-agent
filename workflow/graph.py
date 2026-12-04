@@ -8,6 +8,8 @@ from datetime import datetime
 from workflow.task_router import classify_task
 from tools.explanation_tools import explain_stock_score
 from services.event_research_service import run_event_research
+from services.financial_period_service import refresh_newer_financials
+from services.screen_context_service import attach_screen_context, reload_financial_summary
 
 
 class StockState(TypedDict, total=False):
@@ -124,13 +126,20 @@ def quant_node(state: StockState) -> StockState:
         )
         if quant_result.get("status") != "completed":
             return {"result": quant_result, "status": quant_result["status"]}
+        attach_screen_context(
+            quant_result,
+            as_of=state.get("as_of"),
+            include_filings=False,
+        )
         research_results = []
         for stock in quant_result.get("stocks", [])[:3]:
-            research_results.append(run_event_research(
+            research = run_event_research(
                 stock_code=stock["code"],
                 stock_name=stock.get("name"),
                 end_date=state.get("as_of"),
-            ))
+            )
+            research_results.append(research)
+            _refresh_listed_financials(stock, research.get("evidence") or [], state.get("as_of"))
         research_statuses = [item.get("status") for item in research_results]
         combined_status = (
             "completed"
@@ -159,10 +168,27 @@ def quant_node(state: StockState) -> StockState:
         as_of=state.get("as_of"),
         top_n=state.get("top_n", 10)
     )
+    if result.get("status") == "completed":
+        attach_screen_context(result, as_of=state.get("as_of"))
     if state.get("explain") and result.get("status") == "completed":
         for stock in result.get("stocks", []):
             stock["explanation"] = explain_stock_score(stock)
     return {"result": result, "status": result["status"]}
+
+
+def _refresh_listed_financials(stock, documents, as_of):
+    summary = stock.get("financial_summary") if isinstance(stock.get("financial_summary"), dict) else {}
+    refreshed = refresh_newer_financials(
+        str(stock.get("code") or ""),
+        summary.get("report_period"),
+        documents,
+    )
+    if refreshed.get("status") == "updated":
+        summary = reload_financial_summary(stock, as_of)
+    summary["refresh_status"] = refreshed.get("status")
+    if refreshed.get("message"):
+        summary["refresh_message"] = refreshed.get("message")
+    stock["financial_summary"] = summary
 
 
 def build_graph():

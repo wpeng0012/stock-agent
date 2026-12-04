@@ -48,8 +48,8 @@ def build_stock_crew(llm: Optional[LLM] = None) -> Crew:
     model = llm or build_deepseek_llm()
     quant = Agent(
         role="量化专家",
-        goal="只使用筛选和个股工具取得分数，不口算指标。",
-        backstory="你负责成交额、换手、均线评分，以及已经算好的 MACD、RSI、KDJ。",
+        goal="筛选用筛选工具。问一只股票时用个股报告，不口算指标。",
+        backstory="个股报告里已有行情分数、公告新闻和财务。分数只来自行情。",
         tools=[screen_stocks, query_one_stock],
         llm=model,
         allow_delegation=False,
@@ -92,9 +92,9 @@ def build_stock_crew(llm: Optional[LLM] = None) -> Crew:
             "as_of：{as_of}\n"
             "top_n：{top_n}\n"
             "你是经理。只把活派给完成这个问题所必需的专家，一个专家能答完就停止。\n"
-            "筛选、个股分数和 MACD/RSI/KDJ 只派给量化专家。\n"
-            "公告、新闻、事件只派给研究专家。\n"
-            "财务和估值只派给基本面专家。\n"
+            "筛选，以及一只股票的完整报告，只派给量化专家。\n"
+            "用户只要公告或只要新闻时，才另派研究专家。\n"
+            "用户只要财务或估值时，才另派基本面专家。\n"
             "需要核对分数或证据时才派给复核专家。\n"
             "不要自己编造分数、证据编号、财务数字或买卖建议。不要修改 top_n。"
         ),
