@@ -103,6 +103,135 @@ def _atomic_copy(
         temporary.unlink(missing_ok=True)
 
 
+def publish_incremental(
+    price_preview_file: Path,
+    factor_preview_file: Path,
+    report_file: Path,
+    official_price_file: Path,
+    official_factor_file: Path,
+    backup_root: Path,
+    replace_func: Callable[[Path, Path], None] = os.replace,
+) -> Dict[str, Any]:
+    """把成功股票的新交易日追加到正式文件。失败股票保留原来的行。"""
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    if not report.get("preview_published"):
+        raise ValueError("没有可发布的增量")
+    if report.get("factor_build", {}).get("status") != "success":
+        raise ValueError("因子构建未成功")
+    price_delta = _read_delta(price_preview_file)
+    factor_delta = _read_delta(factor_preview_file)
+    price_delta, factor_delta = _align_deltas(price_delta, factor_delta)
+    replace_codes = {
+        str(code).zfill(6) for code in report.get("replace_codes") or []
+    }
+
+    backup_id = datetime.now().strftime("%Y%m%d%H%M%S%f")
+    backup_dir = backup_root / backup_id
+    backup_dir.mkdir(parents=True, exist_ok=False)
+    backup_price = backup_dir / official_price_file.name
+    backup_factor = backup_dir / official_factor_file.name
+    shutil.copy2(official_price_file, backup_price)
+    shutil.copy2(official_factor_file, backup_factor)
+    try:
+        if replace_codes:
+            _replace_stock_rows(
+                official_price_file,
+                replace_codes,
+                Path(report["parts_dir"]),
+                price_delta,
+                replace_func,
+            )
+            _replace_stock_rows(
+                official_factor_file,
+                replace_codes,
+                Path(report["factor_replace_file"]).parent,
+                factor_delta,
+                replace_func,
+                replacement_file=Path(report["factor_replace_file"]),
+            )
+        else:
+            _append_delta(price_delta, official_price_file)
+            _append_delta(factor_delta, official_factor_file)
+    except Exception:
+        _atomic_copy(backup_price, official_price_file, replace_func)
+        _atomic_copy(backup_factor, official_factor_file, replace_func)
+        raise
+    return {
+        "status": "published",
+        "publish_mode": "append",
+        "backup_dir": str(backup_dir),
+        "appended_rows": len(price_delta),
+        "failed_codes": report.get("failed_codes") or [],
+        "validation": {
+            "data_as_of": report.get("factor_build", {}).get("data_as_of"),
+            "appended_rows": len(price_delta),
+            "failed_codes": report.get("failed_codes") or [],
+        },
+    }
+
+
+def _read_delta(path: Path) -> pd.DataFrame:
+    if not path.exists():
+        return pd.DataFrame(columns=KEY_COLUMNS)
+    frame = pd.read_csv(path, dtype={"code": str})
+    if frame.empty:
+        return frame
+    frame["code"] = frame["code"].str.zfill(6)
+    return frame
+
+
+def _align_deltas(price: pd.DataFrame, factor: pd.DataFrame):
+    if price.empty or factor.empty:
+        return price.iloc[0:0], factor.iloc[0:0]
+    price_keys = set(map(tuple, price[KEY_COLUMNS].to_numpy()))
+    factor_keys = set(map(tuple, factor[KEY_COLUMNS].to_numpy()))
+    common = price_keys & factor_keys
+    if not common:
+        return price.iloc[0:0], factor.iloc[0:0]
+    price_mask = [tuple(row) in common for row in price[KEY_COLUMNS].to_numpy()]
+    factor_mask = [tuple(row) in common for row in factor[KEY_COLUMNS].to_numpy()]
+    return price.loc[price_mask], factor.loc[factor_mask]
+
+
+def _append_delta(delta: pd.DataFrame, target: Path):
+    if delta.empty:
+        return
+    with target.open("a+", encoding="utf-8", newline="") as handle:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell():
+            handle.seek(handle.tell() - 1)
+            if handle.read(1) != "\n":
+                handle.write("\n")
+        delta.to_csv(handle, index=False, header=False)
+
+
+def _replace_stock_rows(
+    official_file: Path,
+    codes: set,
+    parts_dir: Path,
+    delta: pd.DataFrame,
+    replace_func: Callable[[Path, Path], None],
+    replacement_file: Path = None,
+):
+    official = pd.read_csv(official_file, dtype={"code": str})
+    official["code"] = official["code"].str.zfill(6)
+    kept = official.loc[~official["code"].isin(codes)]
+    if replacement_file is not None:
+        replacement = _read_delta(replacement_file)
+    else:
+        frames = [
+            pd.read_csv(parts_dir / f"{code}.csv", dtype={"code": str})
+            for code in sorted(codes)
+        ]
+        replacement = pd.concat(frames, ignore_index=True) if frames else kept.iloc[0:0]
+        replacement["code"] = replacement["code"].astype(str).str.zfill(6)
+    extra = delta.loc[~delta["code"].isin(codes)] if not delta.empty else delta
+    merged = pd.concat([kept, replacement, extra], ignore_index=True)
+    temporary = official_file.with_suffix(official_file.suffix + ".publishing")
+    merged.to_csv(temporary, index=False, encoding="utf-8-sig")
+    replace_func(temporary, official_file)
+
+
 def publish_batch(
     price_preview_file: Path,
     factor_preview_file: Path,
@@ -114,6 +243,17 @@ def publish_batch(
     max_stale_ratio: float = 0.05,
     replace_func: Callable[[Path, Path], None] = os.replace,
 ) -> Dict[str, Any]:
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    if report.get("publish_mode") == "append":
+        return publish_incremental(
+            price_preview_file=price_preview_file,
+            factor_preview_file=factor_preview_file,
+            report_file=report_file,
+            official_price_file=official_price_file,
+            official_factor_file=official_factor_file,
+            backup_root=backup_root,
+            replace_func=replace_func,
+        )
     validation = validate_publish_batch(
         price_preview_file=price_preview_file,
         factor_preview_file=factor_preview_file,

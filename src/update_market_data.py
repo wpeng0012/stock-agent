@@ -10,14 +10,15 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+from services.factor_service import FACTOR_COLUMNS, build_factor_data
 from services.market_update_service import update_market_preview
-from services.factor_service import build_factor_data
 
 
 SOURCE_FILE = BASE_DIR / "data" / "stock_daily_price.csv"
 PREVIEW_FILE = BASE_DIR / "output" / "market_update_preview.csv"
 REPORT_FILE = BASE_DIR / "output" / "market_update_report.json"
 FACTOR_PREVIEW_FILE = BASE_DIR / "output" / "factor_update_preview.csv"
+FACTOR_REPLACE_FILE = BASE_DIR / "output" / "factor_replace_preview.csv"
 PARTS_DIR = BASE_DIR / "output" / "market_update_parts"
 
 REQUIRED_LATEST_FACTORS = [
@@ -26,6 +27,7 @@ REQUIRED_LATEST_FACTORS = [
     "MA10",
     "MA20",
 ]
+WARMUP_ROWS = 250
 
 
 def parse_args():
@@ -62,51 +64,51 @@ def select_codes(args):
 
 
 def build_factor_preview(report):
-    """使用本批行情预览生成因子预览，并补充批次报告。"""
+    """只为新增交易日计算因子。历史因子保留，失败股票不进入本批。"""
     try:
-        price = pd.read_csv(PREVIEW_FILE, dtype={"code": str})
-        factor = build_factor_data(price)
-        latest_date = factor["date"].max()
-        latest = factor.loc[factor["date"] == latest_date]
-
-        if latest.empty:
-            raise ValueError("最新日期没有因子数据")
-        incomplete_codes = latest.loc[
-            latest[REQUIRED_LATEST_FACTORS].isna().any(axis=1),
-            "code",
-        ].astype(str).tolist()
-        incomplete_ratio = len(incomplete_codes) / max(
-            1, latest["code"].nunique()
-        )
-        if incomplete_ratio > 0.05:
-            raise ValueError(
-                f"最新日期因子不完整比例过高：{incomplete_ratio:.2%}"
-            )
-        if factor.duplicated(["code", "date"]).any():
-            raise ValueError("因子数据存在重复股票日期")
-        if factor["code"].nunique() != report["succeeded"]:
-            raise ValueError("因子股票数量与行情更新成功数量不一致")
-
-        repeated = build_factor_data(price)
-        pd.testing.assert_frame_equal(
-            factor.reset_index(drop=True),
-            repeated.reset_index(drop=True),
-        )
-
-        temporary = FACTOR_PREVIEW_FILE.with_suffix(".tmp")
-        factor.to_csv(temporary, index=False, encoding="utf-8-sig")
-        temporary.replace(FACTOR_PREVIEW_FILE)
-
+        parts_dir = Path(report["parts_dir"])
+        appended = []
+        replaced = []
+        dropped = []
+        for item in report["details"]:
+            if item.get("status") != "success":
+                continue
+            if int(item.get("added_rows") or 0) <= 0 and not item.get("volume_scaled"):
+                continue
+            price = pd.read_csv(parts_dir / f"{item['code']}.csv", dtype={"code": str})
+            if item.get("volume_scaled"):
+                factor = build_factor_data(price)
+                replaced.append(factor)
+                continue
+            factor = build_factor_data(prices_for_factor(price, volume_scaled=False))
+            added = factor.loc[factor["date"].astype(str) > str(item["old_latest"])]
+            if added.empty:
+                continue
+            if added[REQUIRED_LATEST_FACTORS].isna().any().any():
+                dropped.append(str(item["code"]).zfill(6))
+                continue
+            appended.append(added)
+        append_factor = _combine_factors(appended)
+        replace_factor = _combine_factors(replaced)
+        _write_factor(append_factor, FACTOR_PREVIEW_FILE)
+        _write_factor(replace_factor, FACTOR_REPLACE_FILE)
+        report["factor_replace_file"] = str(FACTOR_REPLACE_FILE)
+        report["factor_dropped"] = dropped
+        latest_date = None
+        if not append_factor.empty:
+            latest_date = str(append_factor["date"].max())
+        elif not replace_factor.empty:
+            latest_date = str(replace_factor["date"].max())
         report["factor_build"] = {
             "status": "success",
-            "rows": len(factor),
-            "stocks": factor["code"].nunique(),
+            "rows": len(append_factor) + len(replace_factor),
+            "stocks": int(pd.concat(
+                [frame for frame in (append_factor, replace_factor) if not frame.empty],
+                ignore_index=True,
+            )["code"].nunique()) if (len(append_factor) or len(replace_factor)) else 0,
             "data_as_of": latest_date,
-            "latest_missing_values": int(
-                latest[REQUIRED_LATEST_FACTORS].isna().sum().sum()
-            ),
-            "incomplete_codes": incomplete_codes,
-            "incomplete_ratio": incomplete_ratio,
+            "dropped_codes": dropped,
+            "warmup_rows": WARMUP_ROWS,
         }
     except Exception as exc:
         report["factor_build"] = {
@@ -120,6 +122,34 @@ def build_factor_preview(report):
         encoding="utf-8",
     )
     return report["factor_build"]["status"] == "success"
+
+
+def prices_for_factor(
+    price: pd.DataFrame,
+    volume_scaled: bool,
+    warmup_rows: int = WARMUP_ROWS,
+) -> pd.DataFrame:
+    """成交量单位被整段校正时保留全历史。其余只留最近一段给新增日期预热。"""
+    ordered = price.sort_values("date")
+    if volume_scaled or len(ordered) <= warmup_rows:
+        return ordered
+    return ordered.iloc[-warmup_rows:].copy()
+
+
+def _combine_factors(frames):
+    if not frames:
+        return pd.DataFrame(columns=FACTOR_COLUMNS)
+    factor = pd.concat(frames, ignore_index=True)
+    for window in (5, 20):
+        median = factor.groupby("date")[f"return_{window}d"].transform("median")
+        factor[f"relative_strength_{window}d"] = factor[f"return_{window}d"] - median
+    return factor[FACTOR_COLUMNS]
+
+
+def _write_factor(factor, path: Path):
+    temporary = path.with_suffix(".tmp")
+    factor.to_csv(temporary, index=False, encoding="utf-8-sig")
+    temporary.replace(path)
 
 
 def main():
@@ -155,16 +185,17 @@ def main():
     print(f"完成：成功 {report['succeeded']} 只，失败 {report['failed']} 只")
     print("更新报告：", REPORT_FILE)
     if report["preview_published"]:
-        print("行情预览：", PREVIEW_FILE)
+        print("新增行情：", PREVIEW_FILE)
         factor_ok = build_factor_preview(report)
         if factor_ok:
-            print("因子预览：", FACTOR_PREVIEW_FILE)
+            print("新增因子：", FACTOR_PREVIEW_FILE)
         else:
             print("因子构建失败，详情见更新报告")
             raise SystemExit(1)
+        if report["failed"]:
+            print("失败股票保留原记录：", "、".join(report["failed_codes"]))
     else:
-        print("存在失败，本轮没有发布新的行情预览")
-    if report["failed"]:
+        print("没有成功的股票，正式文件保持不变")
         raise SystemExit(1)
 
 

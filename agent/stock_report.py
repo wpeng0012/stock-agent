@@ -3,6 +3,7 @@ from typing import Any, Dict, Optional
 
 from agent.market_agent import run_market_agent
 from services.event_research_service import run_event_research
+from services.financial_period_service import refresh_newer_financials
 from tools.fundamental_tools import query_fundamentals
 
 
@@ -221,6 +222,18 @@ def run_stock_report(
         stock=code,
         as_of=market.get("data_as_of") or as_of,
     )
+    local_period = (fundamentals.get("snapshot") or {}).get("report_period") or fundamentals.get("report_date")
+    refreshed = refresh_newer_financials(
+        code,
+        local_period,
+        events.get("evidence") or [],
+    )
+    if refreshed.get("status") == "updated":
+        fundamentals = query_fundamentals(
+            stock=code,
+            as_of=market.get("data_as_of") or as_of,
+        )
+    fundamentals["refresh_status"] = refreshed.get("status")
     alignment = build_alignment_summary(market, events, fundamentals)
     statuses = [
         market.get("status"),

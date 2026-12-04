@@ -81,6 +81,10 @@ def main():
         screen_research_result = graph_module.quant_node(screen_research_state)
         assert screen_research_result["result"]["task_type"] == "screen_research"
         assert len(screen_research_result["result"]["research_results"]) == 3
+        screened = screen_research_result["result"]["quant_result"]["stocks"][0]
+        assert screened["financial_summary"]["score_impact"] == "财务数字不参与量化总分"
+        assert "filing_highlights" not in screened
+        assert "score" not in screened
         assert query_result["result"]["task_type"] == "stock_report"
         assert query_result["result"]["score_source"] == "market"
 

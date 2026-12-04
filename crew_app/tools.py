@@ -7,7 +7,8 @@ from crew_app.context import current_request, record, snapshot
 from tools.fundamental_tools import query_fundamentals
 from tools.review_tools import review_results
 from tools.screening_tools import screen_candidates
-from agent.market_agent import run_market_agent
+from services.screen_context_service import attach_screen_context
+from agent.stock_report import run_stock_report
 
 
 def _dump(tool_name: str, result: Dict[str, Any]) -> str:
@@ -25,11 +26,13 @@ def _as_of(value: str) -> Any:
 
 @tool("screen_stocks")
 def screen_stocks(as_of: str = "", top_n: int = 10) -> str:
-    """按成交额、换手和均线筛选候选股票。分数只来自评分函数。"""
+    """按成交额、换手和均线筛选。前3名附带财务摘要和公告要点，这些不改变分数。"""
     request = current_request()
     limit = request.get("top_n", top_n)
     try:
         result = screen_candidates(as_of=_as_of(as_of), top_n=int(limit))
+        if result.get("status") == "completed":
+            attach_screen_context(result, as_of=_as_of(as_of))
     except Exception as exc:
         result = {"status": "no_data", "stocks": [], "message": f"{type(exc).__name__}: {exc}"}
     return _dump("screen_stocks", result)
@@ -37,9 +40,9 @@ def screen_stocks(as_of: str = "", top_n: int = 10) -> str:
 
 @tool("query_stock")
 def query_one_stock(stock: str, as_of: str = "") -> str:
-    """查询一只股票的分数、分项和已经算好的 MACD、RSI、KDJ。"""
+    """查询一只股票的完整报告。含行情分数、公告新闻和财务，分数只来自行情。"""
     try:
-        result = run_market_agent(stock=stock, as_of=_as_of(as_of))
+        result = run_stock_report(stock=stock, as_of=_as_of(as_of), explain=False)
     except Exception as exc:
         result = {"status": "no_data", "message": f"{type(exc).__name__}: {exc}"}
     return _dump("query_stock", result)
@@ -89,6 +92,8 @@ def review_current_results() -> str:
         research = research_calls[0]
     elif research_calls:
         research = research_calls
+    elif isinstance(screening, dict) and isinstance(screening.get("events"), dict):
+        research = screening["events"]
     result = review_results(screening=screening, research=research)
     return _dump("review_current_results", result)
 
