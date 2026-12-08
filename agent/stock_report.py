@@ -5,6 +5,7 @@ from agent.market_agent import run_market_agent
 from services.event_research_service import run_event_research
 from services.financial_period_service import refresh_newer_financials
 from tools.fundamental_tools import query_fundamentals
+from tools.scoring_tools import SCORE_MAX, SCORE_TOTAL_MAX, score_rule_fields
 
 
 def build_alignment_summary(
@@ -21,9 +22,10 @@ def build_alignment_summary(
     market_as_of = market.get("data_as_of")
     lines = [
         (
-            f"行情截止 {market_as_of}，分数 {market.get('score')}，"
-            f"只来自行情。成交额 {breakdown.get('amount')}，"
-            f"换手 {breakdown.get('turnover')}，趋势 {breakdown.get('trend')}。"
+            f"行情截止 {market_as_of}，分数 {market.get('score')}/{SCORE_TOTAL_MAX}，"
+            f"只来自行情。成交额 {breakdown.get('amount')}/{SCORE_MAX['amount']}，"
+            f"换手 {breakdown.get('turnover')}/{SCORE_MAX['turnover']}，"
+            f"趋势 {breakdown.get('trend')}/{SCORE_MAX['trend']}。"
         ),
         _score_basis_line(market),
         (
@@ -48,6 +50,7 @@ def build_alignment_summary(
             "turnover": breakdown.get("turnover"),
             "trend": breakdown.get("trend"),
         },
+        **score_rule_fields(),
         "events_start": events.get("start_date"),
         "events_end": events.get("end_date"),
         "events_status": events.get("status"),
@@ -253,6 +256,7 @@ def run_stock_report(
         "name": name,
         "score": market.get("score"),
         "score_breakdown": market.get("score_breakdown"),
+        **score_rule_fields(),
         "data_as_of": market.get("data_as_of"),
         "score_source": "market",
         "sector": market.get("sector"),

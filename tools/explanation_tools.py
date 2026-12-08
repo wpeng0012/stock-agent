@@ -1,5 +1,7 @@
 from typing import Any, Dict, List
 
+from tools.scoring_tools import SCORE_MAX
+
 
 def explain_stock_score(stock: Dict[str, Any]) -> Dict[str, Any]:
     """根据已计算的因子和分项得分生成可追溯的规则解释。"""
@@ -10,27 +12,41 @@ def explain_stock_score(stock: Dict[str, Any]) -> Dict[str, Any]:
     amount = factors.get("amount_ratio_1d")
     if amount is not None:
         if amount > 1.5:
-            reasons.append(f"成交额为前一交易日的{amount:.2f}倍，获得{breakdown.get('amount', 0)}分")
+            reasons.append(
+                f"成交额为前一交易日的{amount:.2f}倍，获得{breakdown.get('amount', 0)}分，该项满分{SCORE_MAX['amount']}"
+            )
         elif amount >= 1.2:
-            reasons.append(f"成交额为前一交易日的{amount:.2f}倍，获得{breakdown.get('amount', 0)}分")
+            reasons.append(
+                f"成交额为前一交易日的{amount:.2f}倍，获得{breakdown.get('amount', 0)}分，该项满分{SCORE_MAX['amount']}"
+            )
         elif amount >= 1.0:
-            reasons.append(f"成交额较前一交易日增加{(amount - 1) * 100:.1f}%，获得{breakdown.get('amount', 0)}分")
+            reasons.append(
+                f"成交额较前一交易日增加{(amount - 1) * 100:.1f}%，获得{breakdown.get('amount', 0)}分，该项满分{SCORE_MAX['amount']}"
+            )
         else:
-            reasons.append(f"成交额为前一交易日的{amount:.2f}倍，该项获得{breakdown.get('amount', 0)}分")
+            reasons.append(
+                f"成交额为前一交易日的{amount:.2f}倍，该项获得{breakdown.get('amount', 0)}分，该项满分{SCORE_MAX['amount']}"
+            )
 
     turnover = factors.get("turnover_ma5")
     if turnover is not None:
-        reasons.append(f"5日平均换手率为{turnover:.2%}，该项获得{breakdown.get('turnover', 0)}分")
+        reasons.append(
+            f"5日平均换手率为{turnover:.2%}，该项获得{breakdown.get('turnover', 0)}分，该项满分{SCORE_MAX['turnover']}"
+        )
 
     close = stock.get("price", factors.get("close"))
     ma10 = factors.get("MA10")
     ma20 = factors.get("MA20")
     if close is not None and ma20 is not None and close > ma20:
-        reasons.append(f"收盘价{close:.2f}高于MA20 {ma20:.2f}，趋势项获得{breakdown.get('trend', 0)}分")
+        reasons.append(
+            f"收盘价{close:.2f}高于MA20 {ma20:.2f}，趋势项获得{breakdown.get('trend', 0)}分，该项满分{SCORE_MAX['trend']}"
+        )
     elif close is not None and ma10 is not None and ma20 is not None and close > ma10:
-        reasons.append(f"收盘价{close:.2f}高于MA10 {ma10:.2f}但未高于MA20 {ma20:.2f}，趋势项获得{breakdown.get('trend', 0)}分")
+        reasons.append(
+            f"收盘价{close:.2f}高于MA10 {ma10:.2f}但未高于MA20 {ma20:.2f}，趋势项获得{breakdown.get('trend', 0)}分，该项满分{SCORE_MAX['trend']}"
+        )
     else:
-        reasons.append(f"均线趋势项获得{breakdown.get('trend', 0)}分")
+        reasons.append(f"均线趋势项获得{breakdown.get('trend', 0)}分，该项满分{SCORE_MAX['trend']}")
 
     return {
         "total_score": stock.get("score"),

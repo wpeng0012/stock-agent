@@ -1,6 +1,20 @@
 import pandas as pd
 
 
+SCORE_MAX = {"amount": 40, "turnover": 30, "trend": 30}
+SCORE_TOTAL_MAX = 100
+SCORE_RULE = "成交额满分40，换手满分30，趋势满分30，合计满分100。财务、公告和板块涨跌不参与分数。"
+
+
+def score_rule_fields() -> dict:
+    """评分上限。转述分数时照抄，不另写满分。"""
+    return {
+        "score_max": dict(SCORE_MAX),
+        "score_total_max": SCORE_TOTAL_MAX,
+        "score_rule": SCORE_RULE,
+    }
+
+
 def calculate_scores(df: pd.DataFrame) -> pd.DataFrame:
     """根据现有 V1 规则计算分项得分和总分。"""
     result = df.copy()

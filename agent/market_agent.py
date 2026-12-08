@@ -13,7 +13,7 @@ from services.market_update_service import (
     normalize_market_data,
 )
 from tools.explanation_tools import explain_stock_score
-from tools.scoring_tools import calculate_scores
+from tools.scoring_tools import calculate_scores, score_rule_fields
 from tools.stock_query_tools import (
     REQUIRED_FIELDS,
     TECHNICAL_OUTPUT_FIELDS,
@@ -203,6 +203,7 @@ def _score_row(
             "turnover": int(scored["score_turnover"]),
             "trend": int(scored["score_trend"]),
         },
+        **score_rule_fields(),
         "price": float(scored["close"]),
         "factors": factors,
     }

@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from tools.scoring_tools import calculate_scores
+from tools.scoring_tools import calculate_scores, score_rule_fields
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -121,4 +121,5 @@ def screen_candidates(
         "data_as_of": data_as_of,
         "stocks": stocks,
         "missing_fields": [],
+        **score_rule_fields(),
     }

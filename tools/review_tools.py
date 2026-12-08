@@ -1,5 +1,7 @@
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from tools.scoring_tools import SCORE_MAX, SCORE_TOTAL_MAX
+
 
 SCORE_KEYS = ("amount", "turnover", "trend")
 CONCLUSION_SECTIONS = ("key_events", "positive_factors", "risk_factors")
@@ -158,7 +160,34 @@ def _check_score(path: str, row: Dict[str, Any]) -> List[Dict[str, str]]:
             path,
             f"{label} 的总分 {score_number:g} 不等于分项之和 {total:g}",
         )]
-    return []
+    issues = []
+    for key, number in zip(SCORE_KEYS, numbers):
+        if number > SCORE_MAX[key]:
+            issues.append(_issue(
+                "score_from_breakdown",
+                path,
+                f"{label} 的{key}得分 {number:g} 超过满分 {SCORE_MAX[key]}",
+            ))
+    if score_number > SCORE_TOTAL_MAX:
+        issues.append(_issue(
+            "score_from_breakdown",
+            path,
+            f"{label} 的总分 {score_number:g} 超过满分 {SCORE_TOTAL_MAX}",
+        ))
+    score_max = row.get("score_max")
+    if isinstance(score_max, dict) and any(score_max.get(key) != cap for key, cap in SCORE_MAX.items()):
+        issues.append(_issue(
+            "score_from_breakdown",
+            path,
+            f"{label} 的满分不是成交额40、换手30、趋势30",
+        ))
+    if row.get("score_total_max") not in (None, SCORE_TOTAL_MAX):
+        issues.append(_issue(
+            "score_from_breakdown",
+            path,
+            f"{label} 的合计满分不是 {SCORE_TOTAL_MAX}",
+        ))
+    return issues
 
 
 def _check_evidence(path: str, item: Dict[str, Any]) -> List[Dict[str, str]]:

@@ -49,7 +49,10 @@ def build_stock_crew(llm: Optional[LLM] = None) -> Crew:
     quant = Agent(
         role="量化专家",
         goal="筛选用筛选工具。问一只股票时用个股报告，不口算指标。",
-        backstory="个股报告里已有行情分数、公告新闻和财务。分数只来自行情。",
+        backstory=(
+            "个股报告里已有行情分数、公告新闻和财务。分数只来自行情。"
+            "转述时照抄 score_rule：成交额满分40，换手满分30，趋势满分30，合计满分100。"
+        ),
         tools=[screen_stocks, query_one_stock],
         llm=model,
         allow_delegation=False,
@@ -96,7 +99,8 @@ def build_stock_crew(llm: Optional[LLM] = None) -> Crew:
             "用户只要公告或只要新闻时，才另派研究专家。\n"
             "用户只要财务或估值时，才另派基本面专家。\n"
             "需要核对分数或证据时才派给复核专家。\n"
-            "不要自己编造分数、证据编号、财务数字或买卖建议。不要修改 top_n。"
+            "不要自己编造分数、证据编号、财务数字或买卖建议。不要修改 top_n。\n"
+            "转述分数时照抄工具里的 score_rule。成交额满分是40，换手满分是30，趋势满分是30，合计满分是100。"
         ),
         expected_output="用中文回答用户问题，并说明实际使用了哪些专家的工具结果。",
     )

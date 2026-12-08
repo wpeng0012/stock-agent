@@ -3,7 +3,7 @@ from typing import Any, Dict, Optional
 
 import pandas as pd
 
-from tools.scoring_tools import calculate_scores
+from tools.scoring_tools import calculate_scores, score_rule_fields
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -145,6 +145,7 @@ def query_stock(
             "turnover": int(row["score_turnover"]),
             "trend": int(row["score_trend"]),
         },
+        **score_rule_fields(),
         "factors": {
             "close": float(row["close"]),
             "amount_ratio_1d": float(row["amount_ratio_1d"]),
