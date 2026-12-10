@@ -3,9 +3,9 @@ from typing import Any, Dict, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from agent.quant_agent import run_quant_agent
+from agent.stock_report import run_stock_report
 from datetime import datetime
 from workflow.task_router import classify_task
-from tools.stock_query_tools import query_stock
 from tools.explanation_tools import explain_stock_score
 from services.event_research_service import run_event_research
 
@@ -148,13 +148,11 @@ def quant_node(state: StockState) -> StockState:
         }
 
     if state.get("task_type") == "stock_query":
-        result = query_stock(
+        result = run_stock_report(
             stock=state.get("stock_code") or state.get("stock_name") or "",
             as_of=state.get("as_of"),
+            explain=bool(state.get("explain")),
         )
-        result["task_type"] = "stock_query"
-        if state.get("explain") and result.get("status") == "completed":
-            result["explanation"] = explain_stock_score(result)
         return {"result": result, "status": result["status"]}
 
     result = run_quant_agent(

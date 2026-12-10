@@ -52,7 +52,6 @@ def fetch_history(code: str, start_date: str, retries: int = 2) -> pd.DataFrame:
                 start_date=start_date,
                 end_date=date.today().strftime("%Y%m%d"),
                 adjust="",
-                timeout=20,
             )
             if result is None or result.empty:
                 raise ValueError("接口返回空数据")
@@ -82,6 +81,31 @@ def check_overlap(old: pd.DataFrame, new: pd.DataFrame) -> int:
     return len(matched)
 
 
+def _align_volume_unit(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    """本地成交量有的按手、有的按股。重叠日若稳定相差 100 倍，把历史换成股。"""
+    matched = old.merge(new, on=["code", "date"], suffixes=("_old", "_new"))
+    if matched.empty:
+        return old
+    base = matched["volume_old"].replace(0, np.nan)
+    ratio = (matched["volume_new"] / base).replace([np.inf, -np.inf], np.nan).dropna()
+    if ratio.empty or bool(ratio.between(0.99, 1.01).all()):
+        return old
+    if bool(ratio.between(99, 101).all()):
+        aligned = old.copy()
+        aligned["volume"] = aligned["volume"] * 100
+        return aligned
+    return old
+
+
+def _drop_incomplete_session(frame: pd.DataFrame) -> pd.DataFrame:
+    """15:05 前丢掉当天未收盘的K线，正式批次只用完整交易日。"""
+    now = datetime.now()
+    if now.strftime("%H:%M") >= "15:05":
+        return frame
+    today = now.strftime("%Y-%m-%d")
+    return frame.loc[frame["date"] < today].reset_index(drop=True)
+
+
 def merge_history(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
     merged = pd.concat([old, new], ignore_index=True)
     merged = merged.drop_duplicates(["code", "date"], keep="last")
@@ -99,7 +123,8 @@ def _update_one_stock(
     start_date = (
         pd.Timestamp(old["date"].max()) - timedelta(days=14)
     ).strftime("%Y%m%d")
-    new = fetch_history(code, start_date)
+    new = _drop_incomplete_session(fetch_history(code, start_date))
+    old = _align_volume_unit(old, new)
     overlap_rows = check_overlap(old, new)
     merged = merge_history(old, new)
     pd.testing.assert_frame_equal(merged, merge_history(merged, new))

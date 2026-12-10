@@ -37,7 +37,7 @@ def collect_research_sources(
         raise ValueError(f"不支持的研究范围：{unknown}")
 
     cache_key = json.dumps(
-        {"schema": 2, "code": code, "name": stock_name, "start": start, "end": end, "scopes": selected},
+        {"schema": 3, "code": code, "name": stock_name, "start": start, "end": end, "scopes": selected},
         ensure_ascii=False,
         sort_keys=True,
     )
