@@ -156,6 +156,7 @@ def publish_incremental(
         _atomic_copy(backup_price, official_price_file, replace_func)
         _atomic_copy(backup_factor, official_factor_file, replace_func)
         raise
+    _refresh_return_medians(factor_delta)
     return {
         "status": "published",
         "publish_mode": "append",
@@ -277,9 +278,22 @@ def publish_batch(
         _atomic_copy(backup_price, official_price_file)
         _atomic_copy(backup_factor, official_factor_file)
         raise
+    _refresh_return_medians(pd.read_csv(
+        factor_preview_file, usecols=lambda name: name in {"date", "return_5d", "return_20d"}
+    ))
 
     return {
         "status": "published",
         "backup_dir": str(backup_dir),
         "validation": validation,
     }
+
+
+def _refresh_return_medians(factor: pd.DataFrame) -> None:
+    """发布已经成功后再更新中位数。这里失败不回滚正式行情。"""
+    try:
+        from services.factor_median_service import update_return_medians
+
+        update_return_medians(factor)
+    except Exception:
+        return

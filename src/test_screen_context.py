@@ -7,6 +7,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 from services.screen_context_service import attach_screen_context
+from tools.screening_tools import append_shortlist_context
 
 
 FIGURES = "徐缓通过大宗交易减持13,025,800股，占总股本2.02%，金额213,879,512元"
@@ -21,6 +22,14 @@ def _screen():
             {"code": "000001", "name": "平安银行", "score": 80, "score_breakdown": {"amount": 40, "turnover": 30, "trend": 10}},
             {"code": "600519", "name": "贵州茅台", "score": 70, "score_breakdown": {"amount": 20, "turnover": 20, "trend": 30}},
             {"code": "300750", "name": "宁德时代", "score": 50, "score_breakdown": {"amount": 0, "turnover": 20, "trend": 30}},
+        ] + [
+            {
+                "code": f"{index:06d}",
+                "name": f"补充{index}",
+                "score": 40,
+                "score_breakdown": {"amount": 0, "turnover": 20, "trend": 20},
+            }
+            for index in range(4, 11)
         ],
     }
 
@@ -77,9 +86,12 @@ def main():
         figure_reader=_figures,
     )
     scores = [stock["score"] for stock in result["stocks"]]
-    assert scores == [60, 80, 70, 50], scores
-    assert "financial_summary" not in result["stocks"][3]
-    assert "filing_highlights" not in result["stocks"][3]
+    assert scores == [60, 80, 70, 50] + [40] * 7, scores
+    assert result["context_limit"] == 10
+    assert "financial_summary" in result["stocks"][9]
+    assert "filing_highlights" in result["stocks"][9]
+    assert "financial_summary" not in result["stocks"][10]
+    assert "filing_highlights" not in result["stocks"][10]
     summary = result["stocks"][0]["financial_summary"]
     assert summary["report_period"] == "2026-09-30"
     assert summary["revenue"] == 3177878586.93
@@ -106,7 +118,7 @@ def main():
         figure_reader=_figures,
     )
     assert failed["status"] == "completed"
-    assert [stock["score"] for stock in failed["stocks"]] == [60, 80, 70, 50]
+    assert [stock["score"] for stock in failed["stocks"]] == [60, 80, 70, 50] + [40] * 7
     assert failed["stocks"][0]["filing_highlights"]["status"] == "failed"
 
     financial_only = attach_screen_context(
@@ -117,7 +129,25 @@ def main():
     )
     assert "filing_highlights" not in financial_only["stocks"][0]
     assert financial_only["stocks"][0]["financial_summary"]["announcement_date"] == "2026-10-24"
-    print("通过：筛选前三名带财务和公告，分数不变")
+    quiet = append_shortlist_context("只写了前三名。", [{
+        "tool": "screen_stocks",
+        "result": result,
+    }])
+    assert "3177878586.93" in quiet
+    assert "213,879,512元" in quiet
+    assert "000009 补充9" in quiet
+    assert "000010" not in quiet
+    again = append_shortlist_context(quiet, [{
+        "tool": "screen_stocks",
+        "result": result,
+    }])
+    assert again == quiet
+    floor = append_shortlist_context("90分名单。", [{
+        "tool": "screen_stocks",
+        "result": {"min_score": 90, "stocks": result["stocks"]},
+    }])
+    assert floor == "90分名单。"
+    print("通过：短线候选前十名带财务和公告，分数不变")
 
 
 if __name__ == "__main__":

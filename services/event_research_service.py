@@ -6,11 +6,35 @@ from typing import Any, Dict, List, Optional
 
 from runtime.model import get_deepseek_model
 from services.event_classification_service import build_evidence, classify_event
+from services.filing_coverage import (
+    coverage_gap,
+    is_annual_title,
+    is_prospectus_title,
+    is_semiannual_title,
+    latest_basis_record,
+)
 from services.financial_period_service import report_period_from_title
-from services.research_collection_service import collect_research_sources
+from services.research_cache_service import save_cache
+from services.research_collection_service import (
+    collect_research_sources,
+    default_research_start,
+    _fetch_with_retry,
+)
+from services.research_last_good import remember_announcements, restore_announcements
 from tools.announcement_facts import extract_key_figures
+from tools.figure_quote import (
+    FIGURE_RULE,
+    hold_news_forecasts,
+    lock_quoted_figures,
+    prefer_key_figures,
+)
 from tools.announcement_tools import fetch_announcements
-from tools.document_tools import extract_pdf_text, resolve_cninfo_pdf, temporary_pdf
+from tools.document_tools import (
+    extract_counterparty_quotes,
+    extract_pdf_text,
+    resolve_cninfo_pdf,
+    temporary_pdf,
+)
 from tools.stock_query_tools import resolve_stock
 
 
@@ -71,6 +95,9 @@ def _enrich_material_announcements(evidence: List[Dict[str, Any]], max_documents
             break
         if not _reads_announcement_pdf(item):
             continue
+        facts = item.get("facts") or {}
+        if facts.get("reused") and facts.get("key_figures"):
+            continue
         url = item.get("source_url")
         if not url:
             continue
@@ -104,7 +131,7 @@ def _fallback_report(evidence: List[Dict[str, Any]], gaps: List[str]) -> Dict[st
         "key_events": [{
             "evidence_ids": [item["evidence_id"]],
             "event_type": item["event_type"],
-            "fact": item["title"],
+            "fact": (item.get("facts") or {}).get("key_figures") or item["title"],
             "impact": "uncertain",
             "horizon": "unknown",
             "uncertainty": "未进行模型影响分析",
@@ -136,7 +163,8 @@ def _analyze(evidence: List[Dict[str, Any]], gaps: List[str]) -> Dict[str, Any]:
 正式公告高于董秘问答，董秘问答高于新闻。计划不等于完成，解禁不等于减持。
 每个事件结论必须填写真实 evidence_ids。影响只能是 positive、negative、neutral、uncertain；
 期限只能是 short_term、medium_term、long_term、unknown。不要给出买卖建议。
-如果某条证据的 facts.key_figures 不为空，引用它的 fact 必须保留其中的股数、比例和金额原值，不要改成大约数。
+如果某条证据的 facts.key_figures 不为空，fact 必须整句照抄这句原文。{FIGURE_RULE}
+数据缺口里写了未收到的年报、半年报或招股说明书时，只能写未收到，不能写成这些文件里没有该事实。
 
 证据：
 {json.dumps(compact, ensure_ascii=False)}
@@ -176,7 +204,7 @@ def _pin_key_filings(
     records = collected.get("sources", {}).get("announcements", {}).get("records", [])
     for record in records:
         title = re.sub(r"<[^>]+>", "", str(record.get("title") or ""))
-        if "减持股份结果" not in title and "发行股票预案" not in title:
+        if not _is_pinned_title(title):
             continue
         url = record.get("source_url")
         if not url or url in present:
@@ -206,6 +234,87 @@ def _pin_key_filings(
     return merged
 
 
+def _is_pinned_title(title: str) -> bool:
+    if "减持股份结果" in title or ("发行股票预案" in title and "提示性公告" not in title):
+        return True
+    return is_annual_title(title) or is_semiannual_title(title) or is_prospectus_title(title)
+
+
+def _supplement_basis_filings(collected: Dict[str, Any], stock_code: str, end_date: str):
+    """补最近一份年报、半年报和招股说明书。近90日公告窗口装不下这三类文件。"""
+    end = datetime.strptime(end_date, "%Y-%m-%d").date()
+    announcements = collected.setdefault("sources", {}).setdefault(
+        "announcements", {"status": "completed", "records": []}
+    )
+    records = announcements.setdefault("records", [])
+    seen = {item.get("source_url") for item in records}
+    searches = (
+        ("年度报告", (end - timedelta(days=550)).isoformat(), "annual", is_annual_title),
+        ("半年度报告", (end - timedelta(days=450)).isoformat(), "semiannual", is_semiannual_title),
+        ("招股说明书", "1991-01-01", "prospectus", is_prospectus_title),
+    )
+    for keyword, start, role, predicate in searches:
+        if any((record.get("basis_role") == role) for record in records):
+            continue
+        try:
+            fetched = _fetch_with_retry(
+                lambda start, end, keyword=keyword: fetch_announcements(
+                    stock_code, start, end, keyword=keyword, max_items=20,
+                ),
+                start,
+                end_date,
+            )
+        except Exception:
+            continue
+        chosen = latest_basis_record(fetched.get("records") or [], predicate)
+        if not chosen:
+            continue
+        chosen = dict(chosen)
+        chosen["title"] = re.sub(r"<[^>]+>", "", str(chosen.get("title") or ""))
+        url = chosen.get("source_url")
+        if not url or url in seen:
+            continue
+        chosen["basis_role"] = role
+        records.append(chosen)
+        seen.add(url)
+
+
+def _enrich_basis_filings(evidence: List[Dict[str, Any]]):
+    """这三类文件只抽出客户和供应商原文，不把整份年报放进回答。"""
+    for item in evidence:
+        facts = item.setdefault("facts", {})
+        if facts.get("basis_role") not in {"annual", "semiannual", "prospectus"}:
+            continue
+        if facts.get("key_figures"):
+            continue
+        url = item.get("source_url")
+        if not url:
+            facts["document_error"] = "没有公告地址"
+            continue
+        try:
+            pdf_url = resolve_cninfo_pdf(url)
+            with temporary_pdf(pdf_url, timeout_seconds=60, max_bytes=50 * 1024 * 1024) as path:
+                quotes = extract_counterparty_quotes(path)
+            if quotes:
+                facts["key_figures"] = quotes
+            else:
+                facts["document_error"] = "已读正文，未找到客户或供应商段落"
+        except Exception as exc:
+            facts["document_error"] = f"{type(exc).__name__}: {exc}"
+
+
+def _basis_read_gaps(evidence: List[Dict[str, Any]]) -> List[str]:
+    labels = {"annual": "最近一份年度报告", "semiannual": "最近一份半年度报告", "prospectus": "招股说明书"}
+    gaps = []
+    for item in evidence:
+        facts = item.get("facts") or {}
+        role = facts.get("basis_role")
+        error = facts.get("document_error")
+        if role in labels and error:
+            gaps.append(f"{labels[role]}正文未读：{error}")
+    return gaps
+
+
 def _supplement_key_filings(collected: Dict[str, Any], stock_code: str, end_date: str):
     """补抓研究窗口外仍有效的减持结果和发行预案，最多各保留匹配标题。"""
     end = datetime.strptime(end_date, "%Y-%m-%d").date()
@@ -218,8 +327,12 @@ def _supplement_key_filings(collected: Dict[str, Any], stock_code: str, end_date
     targets = (("减持", "减持股份结果"), ("发行预案", "发行股票预案"))
     for keyword, required in targets:
         try:
-            fetched = fetch_announcements(
-                stock_code, start, end_date, keyword=keyword, max_items=10,
+            fetched = _fetch_with_retry(
+                lambda start, end, keyword=keyword: fetch_announcements(
+                    stock_code, start, end, keyword=keyword, max_items=10,
+                ),
+                start,
+                end_date,
             )
         except Exception:
             continue
@@ -246,18 +359,30 @@ def run_event_research(
     code = resolved["code"]
     name = stock_name or resolved["name"]
     end = end_date or date.today().isoformat()
-    start = start_date or (
-        datetime.strptime(end, "%Y-%m-%d").date() - timedelta(days=7)
-    ).isoformat()
+    start = start_date or default_research_start(end)
     collected = collect_research_sources(code, name, start, end)
-    _supplement_key_filings(collected, code, end)
+    restored = restore_announcements(collected, code)
+    if restored and not collected.get("cache_hit") and collected.get("cache_key"):
+        save_cache(collected["cache_key"], collected)
+    if not restored:
+        _supplement_key_filings(collected, code, end)
+    _supplement_basis_filings(collected, code, end)
     evidence = _pin_key_filings(build_evidence(collected["sources"]), collected)
     _enrich_material_announcements(evidence)
+    _enrich_basis_filings(evidence)
+    remember_announcements(code, collected, evidence)
+    prefer_key_figures(evidence)
+    hold_news_forecasts(evidence)
     gaps = [
         f"{key}: {source.get('error', source.get('status'))}"
         for key, source in collected["sources"].items()
         if source.get("status") != "completed"
     ]
+    announcements = collected.get("sources", {}).get("announcements") or {}
+    filing_gap = coverage_gap(announcements.get("records") or [], announcements.get("status"))
+    if filing_gap:
+        gaps.append(filing_gap)
+    gaps.extend(_basis_read_gaps(evidence))
     if not evidence:
         return {
             "status": "no_data",
@@ -275,6 +400,7 @@ def run_event_research(
         gaps.append(f"model_analysis: {type(exc).__name__}: {exc}")
         report = _fallback_report(evidence, gaps)
         analysis_status = "failed"
+    report = lock_quoted_figures(report, evidence)
     final_status = (
         "completed"
         if collected["status"] == "completed" and analysis_status != "failed"

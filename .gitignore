@@ -18,6 +18,8 @@ output/market_update_report.json
 output/market_update_parts/
 output/data_backups/
 output/research_cache/
+output/research_last_good/
+output/score_history/
 output/research_temp/
 
 # Local logs

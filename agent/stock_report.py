@@ -1,8 +1,9 @@
-from datetime import date, datetime, timedelta
+from datetime import date
 from typing import Any, Dict, Optional
 
 from agent.market_agent import run_market_agent
 from services.event_research_service import run_event_research
+from services.research_collection_service import default_research_start
 from services.financial_period_service import refresh_newer_financials
 from tools.fundamental_tools import query_fundamentals
 from tools.scoring_tools import SCORE_MAX, SCORE_TOTAL_MAX, score_rule_fields
@@ -41,6 +42,9 @@ def build_alignment_summary(
         lines.append(sentence)
     lines.append(_range_line(market))
     lines.append(_technical_line(market))
+    gap_line = _material_gap_line(events)
+    if gap_line:
+        lines.append(gap_line)
     return {
         "score_source": "market",
         "market_as_of": market_as_of,
@@ -63,6 +67,40 @@ def build_alignment_summary(
         "sector": market.get("sector") or {},
         "lines": lines,
     }
+
+
+def append_material_gaps(summary: str, calls) -> str:
+    """模型漏写材料缺口时，把工具里已经写明的那一句补上。"""
+    text = summary or ""
+    extra = []
+    for call in calls or []:
+        if not isinstance(call, dict) or call.get("tool") != "query_stock":
+            continue
+        result = call.get("result") if isinstance(call.get("result"), dict) else {}
+        for line in (result.get("alignment") or {}).get("lines") or []:
+            if isinstance(line, str) and line.startswith("材料缺口：") and line not in text and line not in extra:
+                extra.append(line)
+    if not extra:
+        return text
+    body = text.rstrip()
+    return f"{body}\n\n" + "\n".join(extra) if body else "\n".join(extra)
+
+
+def _material_gap_line(events: Dict[str, Any]) -> str:
+    """把未完成的材料写成来源名称。约定不调用的上证e互动单独写明。"""
+    gaps = (events.get("report") or {}).get("data_gaps") or []
+    named = []
+    for gap in gaps:
+        text = str(gap)
+        if text.startswith("investor_qa"):
+            named.append("上证e互动不调用，董秘问答未采集")
+        elif text.startswith("model_analysis"):
+            continue
+        else:
+            named.append(text)
+    if not named:
+        return ""
+    return "材料缺口：" + "；".join(named) + "。"
 
 
 def _financial_line(
@@ -147,6 +185,18 @@ def _range_line(market: Dict[str, Any]) -> str:
         )
     if factors.get("drawdown_60d") is not None:
         parts.append(f"60日回撤 {_format_pct(factors['drawdown_60d'])}")
+    strength = []
+    if factors.get("relative_strength_5d") is not None:
+        strength.append(f"5日 {_format_pct(factors['relative_strength_5d'])}")
+    if factors.get("relative_strength_20d") is not None:
+        strength.append(f"20日 {_format_pct(factors['relative_strength_20d'])}")
+    if factors.get("relative_strength_matched") and strength:
+        parts.append(
+            "相对强弱" + "、".join(strength)
+            + f"（相对全市场中位数，因子日 {market.get('data_as_of')}）"
+        )
+    elif factors.get("relative_strength_matched") is False and factors.get("return_5d") is not None:
+        parts.append(f"相对强弱未计算，缺少 {market.get('data_as_of')} 的全市场中位数")
     return "，".join(parts) + "。不参与分数。"
 
 
@@ -204,9 +254,7 @@ def run_stock_report(
     code = market.get("code") or stock
     name = market.get("name")
     end = as_of or date.today().isoformat()
-    start = (
-        datetime.strptime(end, "%Y-%m-%d").date() - timedelta(days=89)
-    ).isoformat()
+    start = default_research_start(end)
     try:
         events = run_event_research(
             stock_code=code,

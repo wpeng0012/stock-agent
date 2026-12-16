@@ -1,3 +1,4 @@
+import re
 import shutil
 import tempfile
 import os
@@ -102,3 +103,70 @@ def extract_pdf_text(
         parts.append(text[:remaining])
         length += len(parts[-1])
     return "\n".join(parts).strip()
+
+
+_COUNTERPARTY_MARKERS = (
+    "前五名客户",
+    "前五大客户",
+    "主要客户",
+    "前五名供应商",
+    "前五大供应商",
+    "主要供应商",
+)
+
+
+def counterparty_quotes_from_text(
+    text: str,
+    max_quotes: int = 4,
+    max_chars: int = 420,
+) -> str:
+    """从一页正文里照抄客户或供应商段落，不改写名称。"""
+    compact = re.sub(r"\s+", "", text or "")
+    sentences = [part for part in re.split(r"[。]", compact) if part]
+    picked = []
+    for sentence in sentences:
+        if not any(marker in sentence for marker in _COUNTERPARTY_MARKERS):
+            continue
+        if any(word in sentence for word in ("未发生重大不利变化", "风险因素", "主要税收政策")):
+            continue
+        if "目录" in sentence and "销售额" not in sentence and "采购额" not in sentence:
+            continue
+        names_a_customer = "有限公司" in sentence or "股份公司" in sentence
+        has_amount = any(token in sentence for token in ("销售额", "采购额", "占年度", "客户名称"))
+        if not names_a_customer and not has_amount:
+            continue
+        picked.append(sentence[:max_chars])
+        if len(picked) >= max_quotes:
+            break
+    return "。".join(picked)
+
+
+def narrative_supply_from_text(text: str, max_chars: int = 420) -> str:
+    """照抄「为甲、乙提供」这类供货叙述。前五名客户表之外的正文靠这句留下来。"""
+    compact = re.sub(r"\s+", "", text or "")
+    for sentence in re.split(r"[。]", compact):
+        if re.search(r"为[^。]{1,30}、[^。]{1,30}提供", sentence):
+            return sentence[:max_chars]
+    return ""
+
+
+def extract_counterparty_quotes(
+    pdf_path: Path,
+    max_pages: int = 400,
+    max_quotes: int = 4,
+) -> str:
+    """年报和招股说明书里的客户、供应商通常不在前几页。表格摘完后继续找供货叙述。"""
+    reader = PdfReader(str(pdf_path))
+    tables = []
+    narratives = []
+    for page in reader.pages[:max_pages]:
+        text = page.extract_text() or ""
+        excerpt = counterparty_quotes_from_text(text, max_quotes=1)
+        if excerpt and len(tables) < max_quotes:
+            tables.append(excerpt)
+        narrative = narrative_supply_from_text(text)
+        if narrative and narrative not in narratives and len(narratives) < 2:
+            narratives.append(narrative)
+        if len(tables) >= max_quotes and narratives:
+            break
+    return "。".join(tables + narratives)

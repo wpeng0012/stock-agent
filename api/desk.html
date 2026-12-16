@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>收盘研究</title>
+  <style>
+    :root {
+      --paper: #eef3f1;
+      --ink: #17211e;
+      --quiet: #5c6b66;
+      --line: #c9d5d0;
+      --choice: #dfe8e4;
+      --chosen: #17352c;
+      --chosen-ink: #f4faf7;
+      --warn: #8d3d32;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif;
+      font-size: 16px;
+      line-height: 1.55;
+    }
+    main {
+      width: min(40rem, calc(100% - 2rem));
+      margin: 3rem auto 4rem;
+    }
+    h1 {
+      margin: 0 0 0.35rem;
+      font-size: 1.75rem;
+      font-weight: 650;
+      letter-spacing: 0;
+    }
+    .lead {
+      margin: 0 0 1.5rem;
+      color: var(--quiet);
+    }
+    .choices {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin: 0 0 1.25rem;
+    }
+    .choices button {
+      border: 1px solid var(--line);
+      background: var(--choice);
+      color: var(--ink);
+      border-radius: 999px;
+      padding: 0.45rem 0.9rem;
+      font: inherit;
+      cursor: pointer;
+    }
+    .choices button small {
+      display: block;
+      color: var(--quiet);
+      font-size: 0.75rem;
+    }
+    .choices button[aria-pressed="true"] {
+      background: var(--chosen);
+      border-color: var(--chosen);
+      color: var(--chosen-ink);
+    }
+    .choices button[aria-pressed="true"] small { color: #d5e6df; }
+    .choices button:focus-visible,
+    input:focus-visible,
+    .ask:focus-visible {
+      outline: 2px solid var(--chosen);
+      outline-offset: 2px;
+    }
+    label {
+      display: block;
+      margin: 0 0 0.35rem;
+    }
+    input[type="text"] {
+      width: 100%;
+      border: none;
+      border-bottom: 1px solid var(--ink);
+      background: transparent;
+      color: var(--ink);
+      font: inherit;
+      font-size: 1.35rem;
+      padding: 0.35rem 0 0.45rem;
+    }
+    .row {
+      display: flex;
+      align-items: flex-end;
+      gap: 0.75rem;
+      margin-top: 0.75rem;
+    }
+    .ask {
+      border: none;
+      background: var(--ink);
+      color: var(--paper);
+      font: inherit;
+      padding: 0.55rem 1rem;
+      cursor: pointer;
+    }
+    .ask:disabled { opacity: 0.45; cursor: wait; }
+    .note {
+      margin: 1rem 0 0;
+      color: var(--quiet);
+      font-size: 0.9rem;
+    }
+    .warn { color: var(--warn); }
+    .answer {
+      margin-top: 2rem;
+      white-space: pre-wrap;
+      font-size: 0.95rem;
+    }
+    .picks {
+      margin-top: 1.5rem;
+    }
+    .picks p {
+      margin: 0 0 0.35rem;
+    }
+    .picks button {
+      display: flex;
+      width: 100%;
+      justify-content: space-between;
+      gap: 1rem;
+      border: none;
+      border-bottom: 1px solid var(--line);
+      background: transparent;
+      color: var(--ink);
+      font: inherit;
+      text-align: left;
+      padding: 0.4rem 0;
+      cursor: pointer;
+    }
+    .picks button:hover { color: var(--chosen); }
+    .picks .score {
+      color: var(--quiet);
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 640px) {
+      main { margin-top: 1.5rem; }
+      .row { flex-direction: column; align-items: stretch; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>收盘研究</h1>
+    <p class="lead">选一个常用问题，或自己写一句。分数只来自行情。</p>
+    <div class="choices" id="choices"></div>
+    <form id="desk">
+      <label id="field-label" for="question">提问</label>
+      <input id="question" name="question" type="text" autocomplete="off" placeholder="直接写下你的问题">
+      <p class="note" id="composed"></p>
+      <div class="row">
+        <button class="ask" type="submit">提问</button>
+      </div>
+    </form>
+    <p class="note" id="status">结果用于研究辅助，不构成投资建议。</p>
+    <div class="picks" id="picks"></div>
+    <div class="answer" id="answer"></div>
+  </main>
+  <script>
+    const choicesEl = document.querySelector("#choices");
+    const form = document.querySelector("#desk");
+    const question = document.querySelector("#question");
+    const label = document.querySelector("#field-label");
+    const composed = document.querySelector("#composed");
+    const status = document.querySelector("#status");
+    const picks = document.querySelector("#picks");
+    const answer = document.querySelector("#answer");
+    const submit = form.querySelector(".ask");
+    let choices = [];
+    let selected = null;
+
+    function renderQuestion() {
+      const choice = choices.find((item) => item.id === selected);
+      if (!choice) return;
+      if (choice.needs_name) {
+        label.textContent = "股票名称";
+        question.placeholder = "例如博敏电子";
+        return;
+      }
+      label.textContent = "提问";
+      question.value = choice.template;
+      question.placeholder = "直接写下你的问题";
+    }
+
+    function selectChoice(id) {
+      selected = id;
+      for (const button of choicesEl.querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(button.dataset.id === id));
+      }
+      const choice = choices.find((item) => item.id === id);
+      if (choice && choice.needs_name) question.value = "";
+      renderQuestion();
+      showComposed();
+      question.focus();
+    }
+
+    function currentQuery() {
+      const choice = choices.find((item) => item.id === selected);
+      const text = question.value.trim();
+      if (!choice) return text;
+      if (choice.needs_name) return text ? `${text}个股评价` : "";
+      return choice.template;
+    }
+
+    function showComposed() {
+      const query = currentQuery();
+      composed.textContent = query ? `将要提问：${query}` : "";
+    }
+
+    fetch("/stocks/prompts")
+      .then((response) => response.json())
+      .then((items) => {
+        choices = items;
+        for (const item of items) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.dataset.id = item.id;
+          button.setAttribute("aria-pressed", "false");
+          button.innerHTML = `${item.label}<small>${item.hint}</small>`;
+          button.addEventListener("click", () => selectChoice(item.id));
+          choicesEl.appendChild(button);
+        }
+      })
+      .catch(() => {
+        status.textContent = "选项没有载入。可以直接在下面提问。";
+        status.classList.add("warn");
+      });
+
+    question.addEventListener("input", () => {
+      const choice = choices.find((item) => item.id === selected);
+      if (choice && !choice.needs_name && question.value.trim() !== choice.template) {
+        selected = null;
+        for (const button of choicesEl.querySelectorAll("button")) {
+          button.setAttribute("aria-pressed", "false");
+        }
+        label.textContent = "提问";
+      }
+      showComposed();
+      if (currentQuery()) {
+        status.classList.remove("warn");
+        status.textContent = "结果用于研究辅助，不构成投资建议。";
+      }
+    });
+
+    function stocksFrom(payload) {
+      if (Array.isArray(payload.links) && payload.links.length) return payload.links;
+      const found = [];
+      const seen = new Set();
+      for (const call of payload.tool_results || []) {
+        if (call.tool !== "screen_stocks" || !call.result || call.result.status !== "completed") continue;
+        for (const stock of call.result.stocks || []) {
+          const code = String(stock.code || "").trim();
+          const name = String(stock.name || "").trim();
+          if (!code || !name || seen.has(code)) continue;
+          seen.add(code);
+          found.push({ code, name, score: stock.score, query: `${name}个股评价` });
+        }
+      }
+      return found;
+    }
+
+    function renderPicks(payload) {
+      picks.replaceChildren();
+      const stocks = stocksFrom(payload || {});
+      if (!stocks.length) return;
+      const note = document.createElement("p");
+      note.className = "note";
+      note.textContent = "点一只股票，查看个股评价。";
+      picks.appendChild(note);
+      for (const stock of stocks) {
+        const button = document.createElement("button");
+        button.type = "button";
+        const title = document.createElement("span");
+        title.textContent = `${stock.code} ${stock.name}`;
+        const score = document.createElement("span");
+        score.className = "score";
+        score.textContent = stock.score == null ? "" : String(stock.score);
+        button.append(title, score);
+        button.addEventListener("click", () => askNamed(stock.name));
+        picks.appendChild(button);
+      }
+    }
+
+    function askNamed(name) {
+      const cleaned = String(name || "").trim();
+      if (!cleaned) return;
+      selected = "stock";
+      for (const button of choicesEl.querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(button.dataset.id === "stock"));
+      }
+      label.textContent = "股票名称";
+      question.placeholder = "例如博敏电子";
+      question.value = cleaned;
+      showComposed();
+      submitQuery(`${cleaned}个股评价`);
+    }
+
+    async function submitQuery(query) {
+      if (!query) {
+        status.textContent = "先填写股票名称。";
+        status.classList.add("warn");
+        question.focus();
+        return;
+      }
+      submit.disabled = true;
+      status.classList.remove("warn");
+      status.textContent = "正在根据收盘数据整理结果，可能要几分钟。";
+      picks.replaceChildren();
+      answer.textContent = "";
+      try {
+        const response = await fetch("/stocks/research", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query, top_n: 10 }),
+        });
+        const payload = await response.json();
+        if (!response.ok) {
+          throw new Error(payload.detail || "没有得到结果");
+        }
+        renderPicks(payload);
+        answer.textContent = payload.summary || "没有书面结果。";
+        status.textContent = "结果用于研究辅助，不构成投资建议。";
+      } catch (error) {
+        status.textContent = error.message || "这次没有得到结果。";
+        status.classList.add("warn");
+      } finally {
+        submit.disabled = false;
+      }
+    }
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submitQuery(currentQuery());
+    });
+  </script>
+</body>
+</html>

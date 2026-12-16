@@ -11,7 +11,7 @@ from services.financial_period_service import (
 from tools.fundamental_tools import query_fundamentals
 
 
-CONTEXT_LIMIT = 3
+CONTEXT_LIMIT = 10
 SUMMARY_FIELDS = ("roe", "revenue", "net_profit", "pe_ttm", "pb")
 SNAPSHOT_FIELDS = (
     "industry",
@@ -71,9 +71,9 @@ def attach_screen_context(
             stock["score"] = before
     result["context_limit"] = min(limit, len(stocks))
     result["context_note"] = (
-        "前几名附带财务摘要和公告要点，不改变分数。"
+        f"这份名单最多{limit}只附带财务摘要和公告要点，不改变分数。"
         if include_filings
-        else "前几名附带财务摘要，不改变分数。"
+        else f"这份名单最多{limit}只附带财务摘要，不改变分数。"
     )
     return result
 

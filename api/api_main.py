@@ -1,4 +1,7 @@
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 
 from api.stock_api import router
 
@@ -8,10 +11,9 @@ app = FastAPI(
 )
 
 app.include_router(router)
+DESK_FILE = Path(__file__).resolve().parent / "desk.html"
 
 
-@app.get("/")
+@app.get("/", response_class=HTMLResponse)
 def home():
-    return {
-        "message": "stock agent api running"
-    }
+    return DESK_FILE.read_text(encoding="utf-8")

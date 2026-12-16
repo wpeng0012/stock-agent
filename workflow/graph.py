@@ -7,6 +7,7 @@ from agent.stock_report import run_stock_report
 from datetime import datetime
 from workflow.task_router import classify_task
 from tools.explanation_tools import explain_stock_score
+from tools.screening_tools import score_floor_from_query
 from services.event_research_service import run_event_research
 from services.financial_period_service import refresh_newer_financials
 from services.screen_context_service import attach_screen_context, reload_financial_summary
@@ -119,10 +120,12 @@ def quant_node(state: StockState) -> StockState:
         )
         return {"result": result, "status": result["status"]}
 
+    floor = score_floor_from_query(state.get("query") or "")
     if state.get("task_type") == "screen_research":
         quant_result = run_quant_agent(
             as_of=state.get("as_of"),
             top_n=min(state.get("top_n", 3), 3),
+            min_score=floor,
         )
         if quant_result.get("status") != "completed":
             return {"result": quant_result, "status": quant_result["status"]}
@@ -166,9 +169,10 @@ def quant_node(state: StockState) -> StockState:
 
     result = run_quant_agent(
         as_of=state.get("as_of"),
-        top_n=state.get("top_n", 10)
+        top_n=state.get("top_n", 10),
+        min_score=floor,
     )
-    if result.get("status") == "completed":
+    if result.get("status") == "completed" and floor is None:
         attach_screen_context(result, as_of=state.get("as_of"))
     if state.get("explain") and result.get("status") == "completed":
         for stock in result.get("stocks", []):

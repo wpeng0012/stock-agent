@@ -6,7 +6,8 @@ from tools.screening_tools import screen_candidates
 
 def run_quant_agent(
     as_of: Optional[str] = None,
-    top_n: int = 10
+    top_n: int = 10,
+    min_score: Optional[int] = None,
 ) -> Dict[str, Any]:
     data_status = get_data_status()
 
@@ -20,7 +21,8 @@ def run_quant_agent(
 
     result = screen_candidates(
         as_of=as_of,
-        top_n=top_n
+        top_n=top_n,
+        min_score=min_score,
     )
 
     result["data_status"] = data_status

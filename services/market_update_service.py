@@ -59,9 +59,26 @@ def _tx_volume_multiplier(symbol: str) -> int:
     return 100
 
 
+# 上交所、深交所 2025-12-22 公布的 2026 年休市。只列工作日，周末本来就不开市。
+MARKET_HOLIDAYS = {
+    "2026-01-01", "2026-01-02",
+    "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-23",
+    "2026-04-06",
+    "2026-05-01", "2026-05-04", "2026-05-05",
+    "2026-06-19",
+    "2026-09-25",
+    "2026-10-01", "2026-10-02", "2026-10-05", "2026-10-06", "2026-10-07",
+}
+
+
+def _is_market_closed(day) -> bool:
+    return day.weekday() >= 5 or day.isoformat() in MARKET_HOLIDAYS
+
+
 def _next_weekday(day: str) -> str:
+    """下一个交易日。周末和交易所休市日都跳过。"""
     current = datetime.strptime(str(day)[:10], "%Y-%m-%d").date() + timedelta(days=1)
-    while current.weekday() >= 5:
+    while _is_market_closed(current):
         current += timedelta(days=1)
     return current.isoformat()
 
@@ -215,12 +232,12 @@ def _align_volume_unit(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
 
 
 def _last_complete_session(now: datetime = None) -> str:
-    """最近一个已收盘的工作日。15:05 前不含当天。"""
+    """最近一个已收盘的交易日。15:05 前不含当天，周末和休市日往前跳。"""
     current = now or datetime.now()
     day = current.date()
     if current.strftime("%H:%M") < "15:05":
         day = day - timedelta(days=1)
-    while day.weekday() >= 5:
+    while _is_market_closed(day):
         day = day - timedelta(days=1)
     return day.isoformat()
 

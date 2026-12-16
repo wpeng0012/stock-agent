@@ -11,12 +11,25 @@ from crew_app.context import (
     end_request,
     snapshot,
 )
+from agent.stock_report import append_material_gaps
+from services.entry_prompts import research_links
+from tools.figure_quote import (
+    FIGURE_RULE,
+    append_missing_figures,
+    collect_key_figures,
+    drop_unofficial_forecasts,
+    strip_unit_restatements,
+)
+from tools.score_history import append_score_history
+from tools.screening_tools import append_score_roster, append_shortlist_context
 from crew_app.tools import (
+    drop_skipped_stock_sections,
+    drop_unasked_screen_sections,
     lookup_fundamentals,
-    query_one_stock,
+    quant_tools_for,
+    question_jobs,
     research_events,
     review_current_results,
-    screen_stocks,
 )
 
 
@@ -44,16 +57,30 @@ def build_deepseek_llm() -> LLM:
     )
 
 
-def build_stock_crew(llm: Optional[LLM] = None) -> Crew:
+def build_stock_crew(llm: Optional[LLM] = None, query: str = "") -> Crew:
     model = llm or build_deepseek_llm()
+    jobs = question_jobs(query)
+    list_only = jobs["screen"] and not jobs["stock_report"]
+    stock_only = jobs["stock_report"] and not jobs["screen"]
+    list_rule = (
+        "这是名单问题。只调用筛选，不要查询任何一只股票，也不要说明为什么没有个股报告。\n"
+        "用户问仍在、新进入或离开时，只写这一类股票。\n"
+        if list_only else ""
+    )
+    stock_rule = (
+        "这是个股问题。只调用个股报告，不要解释为什么没有全市场筛选，也不要讨论 top_n。\n"
+        if stock_only else ""
+    )
     quant = Agent(
         role="量化专家",
         goal="筛选用筛选工具。问一只股票时用个股报告，不口算指标。",
         backstory=(
             "个股报告里已有行情分数、公告新闻和财务。分数只来自行情。"
             "转述时照抄 score_rule：成交额满分40，换手满分30，趋势满分30，合计满分100。"
+            "名单问题只筛选。"
+            + FIGURE_RULE
         ),
-        tools=[screen_stocks, query_one_stock],
+        tools=quant_tools_for(query),
         llm=model,
         allow_delegation=False,
         max_iter=4,
@@ -100,9 +127,19 @@ def build_stock_crew(llm: Optional[LLM] = None) -> Crew:
             "用户只要财务或估值时，才另派基本面专家。\n"
             "需要核对分数或证据时才派给复核专家。\n"
             "不要自己编造分数、证据编号、财务数字或买卖建议。不要修改 top_n。\n"
-            "转述分数时照抄工具里的 score_rule。成交额满分是40，换手满分是30，趋势满分是30，合计满分是100。"
+            "转述分数时照抄工具里的 score_rule。成交额满分是40，换手满分是30，趋势满分是30，合计满分是100。\n"
+            "用户要某一分数以上的股票时，返回达到该分数的全部股票，不要改成前10名，也不要漏掉代码。\n"
+            + list_rule
+            + stock_rule
+            + FIGURE_RULE
         ),
-        expected_output="用中文回答用户问题，并说明实际使用了哪些专家的工具结果。",
+        expected_output=(
+            "用中文列出全部达标股票。"
+            if list_only else
+            "用中文写出这一只股票的研究报告。"
+            if stock_only else
+            "用中文回答用户问题，并说明实际使用了哪些专家的工具结果。"
+        ),
     )
     return Crew(
         agents=[quant, research, fundamental, review],
@@ -124,7 +161,7 @@ def run_stock_crew(
     log_token = begin_log()
     request_token = begin_request(query, as_of, top_n)
     try:
-        output = build_stock_crew(llm=llm).kickoff(inputs={
+        output = build_stock_crew(llm=llm, query=query).kickoff(inputs={
             "query": query,
             "as_of": as_of or "",
             "top_n": str(top_n),
@@ -135,6 +172,16 @@ def run_stock_crew(
         end_request(request_token)
 
     summary = getattr(output, "raw", None) or str(output)
+    summary = drop_skipped_stock_sections(summary, calls, query)
+    summary = drop_unasked_screen_sections(summary, query)
+    figures = collect_key_figures(calls)
+    summary = strip_unit_restatements(summary, figures)
+    summary = drop_unofficial_forecasts(summary, figures)
+    summary = append_missing_figures(summary, figures)
+    summary = append_material_gaps(summary, calls)
+    summary = append_score_roster(summary, calls)
+    summary = append_shortlist_context(summary, calls)
+    summary = append_score_history(summary, calls)
     agents = _agents_called(calls)
     return {
         "query": query,
@@ -144,6 +191,7 @@ def run_stock_crew(
         "summary": summary,
         "agents_called": agents,
         "tool_results": calls,
+        "links": research_links(calls),
     }
 
 

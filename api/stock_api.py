@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from main import run_pipeline
+from services.entry_prompts import list_entry_choices
 from services.run_store import create_run_id, load_run, save_run
 from agent.stock_report import run_stock_report
 from tools.fundamental_tools import query_fundamentals
@@ -38,6 +39,11 @@ class EventResearchRequest(BaseModel):
     start_date: Optional[date] = None
     end_date: Optional[date] = None
     use_model: bool = True
+
+
+@router.get("/prompts")
+def list_prompts():
+    return list_entry_choices()
 
 
 @router.post("/research")

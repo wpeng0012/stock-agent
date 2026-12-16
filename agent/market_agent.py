@@ -4,6 +4,7 @@ from typing import Any, Dict, Optional
 
 import pandas as pd
 
+from services.factor_median_service import relative_strength_for
 from services.factor_service import build_factor_data
 from services.sector_context_service import query_sector_context
 from services.market_update_service import (
@@ -69,9 +70,16 @@ def run_market_agent(
     result["sector"] = query_sector_context(code, as_of=latest_date)
     result["requested_as_of"] = as_of
     result["refresh"] = refresh
+    factors = result.get("factors") or {}
+    if factors.get("relative_strength_matched"):
+        relative_note = "相对强弱相对全市场中位数，不参与分数。"
+    elif factors.get("return_5d") is not None:
+        relative_note = f"相对强弱未计算，缺少 {latest_date} 的全市场中位数。"
+    else:
+        relative_note = "相对强弱未计算，区间收益率未取得。"
     result["limitations"] = [
         "使用最近一个完整交易日的日线，不使用盘中价。",
-        "相对强弱需要全市场当日中位数，单股刷新时不计算。",
+        relative_note,
         "板块涨跌、区间涨跌、回撤、MACD、RSI 和 KDJ 只作背景，不进分数。北向资金和龙虎榜未纳入。",
     ]
     if explain and result.get("status") == "completed":
@@ -184,10 +192,17 @@ def _score_row(
         if field in ("MA10", "MA20"):
             continue
         if field.startswith("relative_strength_"):
-            factors[field] = None
             continue
         if field in scored.index:
             factors[field] = _json_value(scored[field])
+    strength = relative_strength_for(
+        data_as_of,
+        factors.get("return_5d"),
+        factors.get("return_20d"),
+    )
+    factors["relative_strength_5d"] = strength["relative_strength_5d"]
+    factors["relative_strength_20d"] = strength["relative_strength_20d"]
+    factors["relative_strength_matched"] = strength["matched"]
     factors.update(_macd_rsi_kdj(scored))
     return {
         "status": "completed",

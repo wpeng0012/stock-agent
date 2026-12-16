@@ -1,5 +1,8 @@
 $ErrorActionPreference = 'Stop'
-$projectPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+$projectPython = Join-Path $PSScriptRoot '.venv313\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $projectPython)) {
+    $projectPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+}
 if (-not (Test-Path -LiteralPath $projectPython)) {
     throw "Project Python not found: $projectPython"
 }
