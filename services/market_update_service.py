@@ -1,7 +1,7 @@
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -9,6 +9,12 @@ import akshare as ak
 import numpy as np
 import pandas as pd
 import requests
+
+from services.market_calendar import (
+    beijing_now,
+    last_complete_session as _last_complete_session,
+    next_trading_day as _next_weekday,
+)
 
 
 PRICE_COLUMNS = ["open", "close", "high", "low", "volume", "amount", "turnover"]
@@ -36,7 +42,7 @@ def normalize_market_data(df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("最高价与其他价格不一致")
     if (result["low"] > result[["open", "close", "high"]].min(axis=1)).any():
         raise ValueError("最低价与其他价格不一致")
-    if (result["date"] > date.today().isoformat()).any():
+    if (result["date"] > beijing_now().date().isoformat()).any():
         raise ValueError("发现未来日期")
     if result.duplicated(["code", "date"]).any():
         raise ValueError("存在重复股票日期")
@@ -57,30 +63,6 @@ def _tx_volume_multiplier(symbol: str) -> int:
     if symbol.startswith(("sh688", "sh689")):
         return 1
     return 100
-
-
-# 上交所、深交所 2025-12-22 公布的 2026 年休市。只列工作日，周末本来就不开市。
-MARKET_HOLIDAYS = {
-    "2026-01-01", "2026-01-02",
-    "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-23",
-    "2026-04-06",
-    "2026-05-01", "2026-05-04", "2026-05-05",
-    "2026-06-19",
-    "2026-09-25",
-    "2026-10-01", "2026-10-02", "2026-10-05", "2026-10-06", "2026-10-07",
-}
-
-
-def _is_market_closed(day) -> bool:
-    return day.weekday() >= 5 or day.isoformat() in MARKET_HOLIDAYS
-
-
-def _next_weekday(day: str) -> str:
-    """下一个交易日。周末和交易所休市日都跳过。"""
-    current = datetime.strptime(str(day)[:10], "%Y-%m-%d").date() + timedelta(days=1)
-    while _is_market_closed(current):
-        current += timedelta(days=1)
-    return current.isoformat()
 
 
 def parse_tencent_quote(line: str) -> Optional[Dict[str, Any]]:
@@ -184,7 +166,7 @@ def fetch_history(code: str, start_date: str, retries: int = 2) -> pd.DataFrame:
             result = ak.stock_zh_a_hist_tx(
                 symbol=symbol,
                 start_date=start_date,
-                end_date=date.today().strftime("%Y%m%d"),
+                end_date=beijing_now().strftime("%Y%m%d"),
                 adjust="",
             )
             if result is None or result.empty:
@@ -231,17 +213,6 @@ def _align_volume_unit(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
     return old
 
 
-def _last_complete_session(now: datetime = None) -> str:
-    """最近一个已收盘的交易日。15:05 前不含当天，周末和休市日往前跳。"""
-    current = now or datetime.now()
-    day = current.date()
-    if current.strftime("%H:%M") < "15:05":
-        day = day - timedelta(days=1)
-    while _is_market_closed(day):
-        day = day - timedelta(days=1)
-    return day.isoformat()
-
-
 def _write_part(frame: pd.DataFrame, part_file: Path):
     temporary_part = part_file.with_suffix(".tmp")
     frame.to_csv(temporary_part, index=False, encoding="utf-8-sig")
@@ -272,7 +243,7 @@ def _success_detail(
 
 def _drop_incomplete_session(frame: pd.DataFrame) -> pd.DataFrame:
     """15:05 前丢掉当天未收盘的K线，正式批次只用完整交易日。"""
-    now = datetime.now()
+    now = beijing_now()
     if now.strftime("%H:%M") >= "15:05":
         return frame
     today = now.strftime("%Y-%m-%d")
@@ -356,7 +327,7 @@ def update_market_preview(
         failed_now = sum(item["status"] == "failed" for item in details)
         checkpoint = {
             "status": status,
-            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "created_at": beijing_now().isoformat(timespec="seconds"),
             "requested": len(selected_codes),
             "requested_codes": selected_codes,
             "completed": len(details),
@@ -443,7 +414,7 @@ def update_market_preview(
     ] if batch_latest else []
     report: Dict[str, Any] = {
         "status": "completed",
-        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "created_at": beijing_now().isoformat(timespec="seconds"),
         "requested": len(selected_codes),
         "requested_codes": selected_codes,
         "completed": len(details),

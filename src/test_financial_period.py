@@ -81,6 +81,16 @@ def main():
             {"code": "000026", "name": "飞亚达", "score": 100, "score_breakdown": {"amount": 40, "turnover": 30, "trend": 30}},
         ]},
         fundamental_query=query,
+        financial_compare=lambda code, as_of=None: {
+            "status": "completed",
+            "periods": [{
+                "title": "2026-09-30最新",
+                "text": "营业收入10.00元",
+                "report_period": "2026-09-30" if seen["count"] > 1 else "2026-06-30",
+                "announcement_date": "2026-10-30",
+            }],
+            "gaps": [],
+        },
         announcement_fetcher=fetch,
         figure_reader=lambda event_type, url: None,
         financial_refresher=lambda code, period, documents: refresh_newer_financials(

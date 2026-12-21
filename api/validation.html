@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>策略验证</title>
+  <style>
+    :root {
+      --paper: #eef3f1;
+      --ink: #17211e;
+      --quiet: #5c6b66;
+      --line: #c9d5d0;
+      --choice: #dfe8e4;
+      --chosen: #17352c;
+      --chosen-ink: #f4faf7;
+      --warn: #8d3d32;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif;
+      font-size: 16px;
+      line-height: 1.55;
+    }
+    main {
+      width: min(68rem, calc(100% - 2rem));
+      margin: 2.5rem auto 4rem;
+    }
+    h1 { margin: 0 0 0.35rem; font-size: 1.75rem; font-weight: 650; }
+    .lead, .note { color: var(--quiet); }
+    .lead { margin: 0 0 1rem; }
+    .note { margin: 0.6rem 0 0; font-size: 0.9rem; }
+    .warn { color: var(--warn); }
+    a { color: var(--chosen); }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+      gap: 0.75rem;
+      margin: 1.25rem 0;
+    }
+    label { display: block; margin-bottom: 0.25rem; }
+    select, input[type="date"] {
+      width: 100%;
+      border: 1px solid var(--line);
+      background: #fff;
+      color: var(--ink);
+      font: inherit;
+      padding: 0.4rem 0.5rem;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 1rem;
+      background: #fff;
+    }
+    th, td {
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      padding: 0.45rem 0.5rem;
+      vertical-align: top;
+    }
+    button.linkish {
+      border: none;
+      background: none;
+      color: var(--chosen);
+      font: inherit;
+      padding: 0;
+      cursor: pointer;
+      text-decoration: underline;
+    }
+    .row { display: flex; gap: 0.75rem; margin-top: 1rem; }
+    .ask {
+      border: none;
+      background: var(--ink);
+      color: var(--paper);
+      font: inherit;
+      padding: 0.55rem 1rem;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>策略验证</h1>
+    <p class="lead">看 V1 历史信号之后的区间涨跌幅。默认对照新进入 90 分和仍在 90 分的 5 日表现。<a href="/strategy">策略版本比较</a> <a href="/">返回收盘研究</a></p>
+    <p class="note" id="pool">正在读取口径说明。</p>
+    <p class="note" id="question"></p>
+    <div class="controls">
+      <div>
+        <label for="trade-date">信号日</label>
+        <input id="trade-date" type="date">
+      </div>
+      <div>
+        <label for="group">分组</label>
+        <select id="group">
+          <option value="entered">新进入 90 分</option>
+          <option value="still">仍在 90 分</option>
+          <option value="left">离开 90 分</option>
+          <option value="top10">每日 Top 10</option>
+          <option value="score90">恰好 90 分</option>
+          <option value="score100">100 分</option>
+        </select>
+      </div>
+      <div>
+        <label for="horizon">期限</label>
+        <select id="horizon">
+          <option value="1">1 个交易日</option>
+          <option value="3">3 个交易日</option>
+          <option value="5" selected>5 个交易日</option>
+          <option value="10">10 个交易日</option>
+          <option value="20">20 个交易日</option>
+        </select>
+      </div>
+    </div>
+    <p class="note" id="day-note">未选日期时，汇总全部历史信号日。</p>
+    <table>
+      <thead>
+        <tr>
+          <th>分组</th>
+          <th>信号数</th>
+          <th>有效样本</th>
+          <th>平均涨跌幅</th>
+          <th>中位数</th>
+          <th>上涨比例</th>
+          <th>缺失原因</th>
+        </tr>
+      </thead>
+      <tbody id="summary"></tbody>
+    </table>
+    <p class="note" id="same-day"></p>
+    <div class="row">
+      <button class="ask" id="export" type="button">导出当前分组 CSV</button>
+      <button class="ask" id="clear-date" type="button">查看全部历史</button>
+    </div>
+    <p class="note" id="sample-note">点击有效样本数，查看逐只样本。</p>
+    <table>
+      <thead>
+        <tr>
+          <th>信号日</th>
+          <th>代码</th>
+          <th>名称</th>
+          <th>观察起始日</th>
+          <th>观察结束日</th>
+          <th>起始开盘价</th>
+          <th>期末收盘价</th>
+          <th>区间涨跌幅</th>
+          <th>原因</th>
+          <th>详情</th>
+        </tr>
+      </thead>
+      <tbody id="samples"></tbody>
+    </table>
+  </main>
+  <script>
+    const tradeDate = document.querySelector("#trade-date");
+    const group = document.querySelector("#group");
+    const horizon = document.querySelector("#horizon");
+    const pool = document.querySelector("#pool");
+    const question = document.querySelector("#question");
+    const dayNote = document.querySelector("#day-note");
+    const summary = document.querySelector("#summary");
+    const sameDay = document.querySelector("#same-day");
+    const samples = document.querySelector("#samples");
+    const sampleNote = document.querySelector("#sample-note");
+
+    function pct(value) {
+      if (value == null) return "—";
+      return `${(value * 100).toFixed(2)}%`;
+    }
+
+    function queryDate() {
+      return tradeDate.value || "";
+    }
+
+    function params(extra) {
+      const search = new URLSearchParams({
+        group: extra && extra.group ? extra.group : group.value,
+        horizon: horizon.value,
+      });
+      if (queryDate()) search.set("date", queryDate());
+      return search.toString();
+    }
+
+    function readState() {
+      const search = new URLSearchParams(location.search);
+      if (search.get("date")) tradeDate.value = search.get("date");
+      if (search.get("group")) group.value = search.get("group");
+      if (search.get("horizon")) horizon.value = search.get("horizon");
+    }
+
+    function writeState() {
+      const search = new URLSearchParams({
+        group: group.value,
+        horizon: horizon.value,
+      });
+      if (queryDate()) search.set("date", queryDate());
+      history.replaceState(null, "", `/validation?${search}`);
+    }
+
+    function detailHref(item, groupName) {
+      const search = new URLSearchParams({
+        code: item.code,
+        date: item.trade_date,
+        batch: item.batch_id || "",
+        group: groupName,
+        horizon: horizon.value,
+      });
+      if (queryDate()) search.set("list_date", queryDate());
+      return `/detail?${search}`;
+    }
+
+    function reasonText(items) {
+      if (!items || !items.length) return "无";
+      return items.map((item) => `${item.label} ${item.count}`).join("；");
+    }
+
+    function renderSummaryRow(payload) {
+      const tr = document.createElement("tr");
+      const valid = document.createElement("button");
+      valid.type = "button";
+      valid.className = "linkish";
+      valid.textContent = String(payload.valid_count);
+      valid.addEventListener("click", () => loadSamples(payload.group_name));
+      tr.innerHTML = `
+        <td>${payload.group_label}</td>
+        <td>${payload.signal_count}</td>
+        <td></td>
+        <td>${pct(payload.mean_return)}</td>
+        <td>${pct(payload.median_return)}</td>
+        <td>${pct(payload.up_ratio)}</td>
+        <td>${reasonText(payload.missing_reasons)}</td>
+      `;
+      tr.children[2].appendChild(valid);
+      return tr;
+    }
+
+    async function refresh() {
+      writeState();
+      summary.replaceChildren();
+      samples.replaceChildren();
+      const dateQuery = queryDate() ? `&date=${encodeURIComponent(queryDate())}` : "";
+      const compare = await fetch(`/stocks/signal-compare?horizon=${encodeURIComponent(horizon.value)}${dateQuery}`).then((r) => r.json());
+      pool.textContent = `${compare.pool_note} ${compare.corporate_action_note}`;
+      question.textContent = compare.question;
+      const groups = ["entered", "still", "left", "top10", "score90", "score100"];
+      for (const groupName of groups) {
+        const payload = groupName === "entered"
+          ? compare.entered
+          : groupName === "still"
+            ? compare.still
+            : await fetch(`/stocks/signal-returns?group=${encodeURIComponent(groupName)}&horizon=${encodeURIComponent(horizon.value)}${dateQuery}`).then((r) => r.json());
+        summary.appendChild(renderSummaryRow(payload));
+      }
+      const same = compare.same_day || {};
+      sameDay.textContent = (
+        `同日对照：共同日期 ${same.common_date_count} 天。`
+        + `新进入等权平均 ${pct(same.entered_equal_weight_mean)}，`
+        + `仍在等权平均 ${pct(same.still_equal_weight_mean)}，`
+        + `新进入减仍在 ${pct(same.entered_minus_still)}。`
+        + (same.note || "")
+      );
+      if (queryDate()) {
+        const day = await fetch(`/stocks/signal-day?date=${encodeURIComponent(queryDate())}`).then((r) => r.json());
+        if (day.status !== "completed") {
+          dayNote.textContent = day.message || "这一天还没有已提交的评分快照。";
+          dayNote.classList.add("warn");
+        } else {
+          dayNote.classList.remove("warn");
+          const counts = day.group_counts || {};
+          dayNote.textContent = (
+            `${day.trade_date} 可评分 ${day.eligible_count} 只，达标 ${day.qualified_90_count} 只。`
+            + `新进入 ${counts.entered}，仍在 ${counts.still}，离开 ${counts.left}。`
+            + (day.warmup_note ? ` ${day.warmup_note}。` : "")
+          );
+        }
+      } else {
+        dayNote.classList.remove("warn");
+        dayNote.textContent = "未选日期时，汇总全部历史信号日。12 月 18 日信号的后续行情尚未纳入本地数据，收益留空并记为观察期未结束。";
+      }
+      await loadSamples(group.value);
+    }
+
+    async function loadSamples(groupName) {
+      group.value = groupName;
+      writeState();
+      const payload = await fetch(`/stocks/signal-returns/samples?${params({ group: groupName })}`).then((r) => r.json());
+      samples.replaceChildren();
+      sampleNote.textContent = `${groupName} 样本 ${payload.sample_count} 条，有效 ${payload.valid_count} 条。点详情查看该信号日的评分依据。`;
+      for (const item of payload.samples || []) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${item.trade_date}</td>
+          <td>${item.code}</td>
+          <td>${item.name || ""}</td>
+          <td>${item.start_date || ""}</td>
+          <td>${item.end_date || ""}</td>
+          <td>${item.start_open == null ? "—" : item.start_open}</td>
+          <td>${item.end_close == null ? "—" : item.end_close}</td>
+          <td>${item.interval_return == null ? "—" : pct(item.interval_return)}</td>
+          <td>${item.exclusion_label || (item.status === "valid" ? "有效" : "")}</td>
+          <td><a href="${detailHref(item, groupName)}">详情</a></td>
+        `;
+        samples.appendChild(tr);
+      }
+    }
+
+    tradeDate.addEventListener("change", refresh);
+    group.addEventListener("change", refresh);
+    horizon.addEventListener("change", refresh);
+    document.querySelector("#clear-date").addEventListener("click", () => {
+      tradeDate.value = "";
+      refresh();
+    });
+    document.querySelector("#export").addEventListener("click", () => {
+      window.location.href = `/stocks/signal-returns/export?${params()}`;
+    });
+    readState();
+    refresh().catch(() => {
+      pool.textContent = "没有读到策略验证结果。";
+      pool.classList.add("warn");
+    });
+  </script>
+</body>
+</html>

@@ -23,13 +23,21 @@ from tools.screening_tools import score_floor_from_query
 
 def main():
     labels = [item["label"] for item in list_entry_choices()]
-    assert labels == ["短线候选", "90分以上", "个股评价"]
+    assert labels == ["短线候选", "90分以上", "新进入90分", "仍在90分", "离开90分", "个股评价"]
 
     candidates = compose_query("candidates")
     assert candidates == "今天有哪些短线候选？"
     assert question_jobs(candidates) == {"screen": True, "stock_report": False}
     assert score_floor_from_query(candidates) is None
 
+    left90 = compose_query("left90")
+    assert left90 == "离开90分的股票"
+    assert question_jobs(left90) == {"screen": True, "stock_report": False}
+    assert choice_for_query(left90) == "left90"
+    assert compose_query("entered90") == "新进入90分的股票"
+    assert compose_query("still90") == "仍在90分的股票"
+    assert choice_for_query("新进入90分的股票") == "entered90"
+    assert choice_for_query("仍在90分的股票") == "still90"
     score90 = compose_query("score90")
     assert score90 == "全市场90分以上的股票"
     assert question_jobs(score90) == {"screen": True, "stock_report": False}
@@ -80,16 +88,17 @@ def main():
     links = research_links([
         {"tool": "screen_stocks", "result": {"status": "skipped", "stocks": []}},
         {"tool": "screen_stocks", "result": {"status": "completed", "stocks": [
-            {"code": "000592", "name": "平潭发展", "score": 100},
-            {"code": "000592", "name": "平潭发展", "score": 100},
-            {"code": "603936", "name": " 博敏电子 ", "score": 90},
+            {"code": "000592", "name": "平潭发展", "score": 100, "score_breakdown": {"amount": 40, "turnover": 30, "trend": 30}},
+            {"code": "000592", "name": "平潭发展", "score": 100, "score_breakdown": {"amount": 40, "turnover": 30, "trend": 30}},
+            {"code": "603936", "name": " 博敏电子 ", "score": 90, "score_breakdown": {"amount": 30, "turnover": 30, "trend": 30}},
             {"code": "", "name": "无名", "score": 90},
         ]}},
     ])
     assert [item["query"] for item in links] == ["平潭发展个股评价", "博敏电子个股评价"]
+    assert links[0]["score_breakdown"] == {"amount": 40, "turnover": 30, "trend": 30}
     assert question_jobs(links[0]["query"]) == {"screen": False, "stock_report": True}
     assert research_links([{"tool": "query_stock", "result": {"status": "completed"}}]) == []
-    print("通过：三个入口都收成原来的提问")
+    print("通过：入口都收成原来的提问")
     print("通过：分数线提问只保留筛选工具")
     print("通过：个股评价去掉未做筛选的说明")
 

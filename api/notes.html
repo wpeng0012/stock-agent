@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>研究记录</title>
+  <style>
+    :root { --paper:#eef3f1; --ink:#17211e; --quiet:#5c6b66; --line:#c9d5d0; --chosen:#17352c; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: 16px; line-height: 1.55; }
+    main { width: min(72rem, calc(100% - 2rem)); margin: 2.5rem auto 4rem; }
+    h1 { margin: 0 0 0.35rem; font-size: 1.75rem; }
+    .lead, .note { color: var(--quiet); }
+    a { color: var(--chosen); }
+    input, textarea { border: 1px solid var(--line); background: #fff; font: inherit; padding: 0.35rem 0.45rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.8rem; background: #fff; }
+    th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 0.45rem 0.5rem; vertical-align: top; }
+    button { border: 1px solid var(--line); background: #fff; font: inherit; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>研究记录</h1>
+    <p class="lead">写下观察理由，回看时并列后续表现。观察期未结束的收益留空。<a href="/watch">自选</a> <a href="/">收盘研究</a></p>
+    <p>
+      代码 <input id="code" type="text" value="000566">
+      交易日 <input id="trade-date" type="date" value="2026-12-18">
+      回看日 <input id="review-date" type="date">
+    </p>
+    <p>理由 <textarea id="reason" rows="2" cols="60"></textarea></p>
+    <p>风险 <textarea id="risk" rows="2" cols="60"></textarea></p>
+    <p>
+      <button id="save" type="button">保存记录</button>
+      <a href="/stocks/notes/export?fmt=csv">导出 CSV</a>
+      <a href="/stocks/notes/export?fmt=markdown">导出 Markdown</a>
+    </p>
+    <p>
+      检索代码 <input id="filter-code" type="text">
+      日期 <input id="filter-date" type="date">
+      策略 <input id="filter-strategy" type="text">
+      <button id="search" type="button">检索</button>
+    </p>
+    <table>
+      <thead><tr><th>代码</th><th>交易日</th><th>策略</th><th>理由</th><th>风险</th><th>1/3/5/10/20 日</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </main>
+  <script>
+    function shown(value) {
+      return value == null ? "—" : `${(value * 100).toFixed(2)}%`;
+    }
+    async function load() {
+      const search = new URLSearchParams();
+      if (document.querySelector("#filter-code").value) search.set("code", document.querySelector("#filter-code").value);
+      if (document.querySelector("#filter-date").value) search.set("date", document.querySelector("#filter-date").value);
+      if (document.querySelector("#filter-strategy").value) search.set("strategy", document.querySelector("#filter-strategy").value);
+      const payload = await fetch(`/stocks/notes?${search}`).then((r) => r.json());
+      const rows = document.querySelector("#rows");
+      rows.replaceChildren();
+      for (const item of payload.items || []) {
+        const follow = item.followup || {};
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${item.code}</td><td>${item.trade_date}</td><td>${item.strategy_version || ""}</td><td>${item.reason || ""}</td><td>${item.risk || ""}</td><td>${["1","3","5","10","20"].map((key) => shown(follow[key])).join(" / ")}</td>`;
+        rows.appendChild(tr);
+      }
+    }
+    document.querySelector("#save").addEventListener("click", async () => {
+      await fetch("/stocks/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: document.querySelector("#code").value,
+          trade_date: document.querySelector("#trade-date").value,
+          reason: document.querySelector("#reason").value,
+          risk: document.querySelector("#risk").value,
+          review_date: document.querySelector("#review-date").value || null,
+          strategy_version: "v1",
+        }),
+      });
+      load();
+    });
+    document.querySelector("#search").addEventListener("click", load);
+    load();
+  </script>
+</body>
+</html>

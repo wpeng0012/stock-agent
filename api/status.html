@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>运行状态</title>
+  <style>
+    :root { --paper:#eef3f1; --ink:#17211e; --quiet:#5c6b66; --line:#c9d5d0; --chosen:#17352c; --warn:#8d3d32; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: 16px; line-height: 1.55; }
+    main { width: min(68rem, calc(100% - 2rem)); margin: 2.5rem auto 4rem; }
+    h1 { margin: 0 0 0.35rem; font-size: 1.75rem; }
+    .lead, .note { color: var(--quiet); }
+    a { color: var(--chosen); }
+    pre { background: #fff; border: 1px solid var(--line); padding: 0.8rem; overflow: auto; }
+    button { border: 1px solid var(--line); background: #fff; font: inherit; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>运行状态</h1>
+    <p class="lead">最近一次行情发布、评分、日报、异常和重试。<a href="/">收盘研究</a></p>
+    <p class="note" id="note">正在读取运行状态。</p>
+    <pre id="body"></pre>
+    <p><button id="drill" type="button">恢复演练到临时目录</button></p>
+    <pre id="drill-body"></pre>
+  </main>
+  <script>
+    async function load() {
+      const payload = await fetch("/stocks/runtime").then((r) => r.json());
+      document.querySelector("#note").textContent = payload.message || "";
+      document.querySelector("#body").textContent = JSON.stringify(payload, null, 2);
+    }
+    document.querySelector("#drill").addEventListener("click", async () => {
+      const payload = await fetch("/stocks/backup/drill", { method: "POST" }).then((r) => r.json());
+      document.querySelector("#drill-body").textContent = JSON.stringify(payload, null, 2);
+    });
+    load();
+  </script>
+</body>
+</html>

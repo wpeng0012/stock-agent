@@ -51,6 +51,20 @@ def _fundamentals(code, as_of):
     }
 
 
+def _compare(code, as_of=None):
+    assert as_of == "2026-12-01"
+    return {
+        "status": "completed",
+        "periods": [{
+            "title": "2026-09-30最新",
+            "text": "营业收入3,177,878,586.93元。归母净利润3,282,992.74元",
+            "report_period": "2026-09-30",
+            "announcement_date": "2026-10-24",
+        }],
+        "gaps": [],
+    }
+
+
 def _announcements(code, start, end, keyword):
     if keyword == "减持":
         return {"status": "completed", "records": [{
@@ -82,6 +96,7 @@ def main():
         _screen(),
         as_of="2026-12-01",
         fundamental_query=_fundamentals,
+        financial_compare=_compare,
         announcement_fetcher=_announcements,
         figure_reader=_figures,
     )
@@ -94,7 +109,9 @@ def main():
     assert "filing_highlights" not in result["stocks"][10]
     summary = result["stocks"][0]["financial_summary"]
     assert summary["report_period"] == "2026-09-30"
-    assert summary["revenue"] == 3177878586.93
+    assert summary["periods"][0]["text"].startswith("营业收入3,177,878,586.93元")
+    assert "元" in summary["periods"][0]["text"]
+    assert "万元" not in summary["periods"][0]["text"]
     assert summary["score_impact"] == "财务数字不参与量化总分"
     assert "absolute_health_score" not in summary
     assert "industry_health_percentile" not in summary
@@ -114,6 +131,7 @@ def main():
         failed,
         as_of="2026-12-01",
         fundamental_query=_fundamentals,
+        financial_compare=_compare,
         announcement_fetcher=broken,
         figure_reader=_figures,
     )
@@ -126,6 +144,7 @@ def main():
         as_of="2026-12-01",
         include_filings=False,
         fundamental_query=_fundamentals,
+        financial_compare=_compare,
     )
     assert "filing_highlights" not in financial_only["stocks"][0]
     assert financial_only["stocks"][0]["financial_summary"]["announcement_date"] == "2026-10-24"
@@ -133,7 +152,7 @@ def main():
         "tool": "screen_stocks",
         "result": result,
     }])
-    assert "3177878586.93" in quiet
+    assert "3,177,878,586.93元" in quiet
     assert "213,879,512元" in quiet
     assert "000009 补充9" in quiet
     assert "000010" not in quiet

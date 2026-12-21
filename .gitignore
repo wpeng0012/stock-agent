@@ -6,6 +6,9 @@ __pycache__/
 
 # Local market data and generated run outputs
 data/*.csv
+data/*.sqlite3
+data/*.sqlite3-wal
+data/*.sqlite3-shm
 output/runs/
 output/stock_analysis.json
 output/stock_research.json
@@ -15,12 +18,26 @@ output/*_stock_report.md
 output/market_update_preview.csv
 output/factor_update_preview.csv
 output/market_update_report.json
+output/market_audit_report.json
+output/market_coverage.json
+output/score_backfill_report.json
+output/update_stage.json
+output/last_publish.json
 output/market_update_parts/
 output/data_backups/
 output/research_cache/
 output/research_last_good/
+output/filing_excerpts/
 output/score_history/
 output/research_temp/
 
 # Local logs
 *.log
+
+# Probe scripts, restore drills, and local leftovers
+output/_*.py
+stock-restore-*/
+tmp*/
+crewai
+stock-agent-crewai/
+stock-research-*.json

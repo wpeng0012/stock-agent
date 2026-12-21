@@ -4,6 +4,7 @@ from typing import Any, Dict, Optional
 from agent.market_agent import run_market_agent
 from services.event_research_service import run_event_research
 from services.research_collection_service import default_research_start
+from services.financial_compare import financial_highlights
 from services.financial_period_service import refresh_newer_financials
 from tools.fundamental_tools import query_fundamentals
 from tools.scoring_tools import SCORE_MAX, SCORE_TOTAL_MAX, score_rule_fields
@@ -243,8 +244,10 @@ def run_stock_report(
     stock: str,
     as_of: Optional[str] = None,
     explain: bool = False,
+    use_model: bool = True,
+    include_counterparties: bool = False,
 ) -> Dict[str, Any]:
-    """单股报告。行情、公告新闻和财务放在一起，分数只来自行情。"""
+    """单股报告。没问供应商时只做行情和近三年财务；问了供应商才检索原文。分数只来自行情。"""
     market = run_market_agent(stock=stock, as_of=as_of, explain=explain)
     if market.get("status") in {"invalid", "not_found", "ambiguous", "no_data"} and not market.get("code"):
         market["task_type"] = "stock_report"
@@ -255,42 +258,58 @@ def run_stock_report(
     name = market.get("name")
     end = as_of or date.today().isoformat()
     start = default_research_start(end)
-    try:
-        events = run_event_research(
-            stock_code=code,
-            stock_name=name,
-            start_date=start,
-            end_date=end,
-        )
-    except Exception as exc:
+    if include_counterparties:
+        try:
+            events = run_event_research(
+                stock_code=code,
+                stock_name=name,
+                start_date=start,
+                end_date=end,
+                use_model=use_model,
+                include_counterparties=True,
+            )
+        except Exception as exc:
+            events = {
+                "status": "failed",
+                "stock_code": code,
+                "stock_name": name,
+                "message": f"{type(exc).__name__}: {exc}",
+            }
+    else:
         events = {
-            "status": "failed",
+            "status": "skipped",
             "stock_code": code,
             "stock_name": name,
-            "message": f"{type(exc).__name__}: {exc}",
+            "evidence": [],
+            "report": {"data_gaps": []},
         }
     fundamentals = query_fundamentals(
         stock=code,
         as_of=market.get("data_as_of") or as_of,
     )
-    local_period = (fundamentals.get("snapshot") or {}).get("report_period") or fundamentals.get("report_date")
-    refreshed = refresh_newer_financials(
-        code,
-        local_period,
-        events.get("evidence") or [],
-    )
-    if refreshed.get("status") == "updated":
-        fundamentals = query_fundamentals(
-            stock=code,
+    if include_counterparties:
+        local_period = (fundamentals.get("snapshot") or {}).get("report_period") or fundamentals.get("report_date")
+        refreshed = refresh_newer_financials(
+            code,
+            local_period,
+            events.get("evidence") or [],
+        )
+        if refreshed.get("status") == "updated":
+            fundamentals = query_fundamentals(
+                stock=code,
+                as_of=market.get("data_as_of") or as_of,
+            )
+        fundamentals["refresh_status"] = refreshed.get("status")
+    else:
+        fundamentals["comparison"] = financial_highlights(
+            code,
             as_of=market.get("data_as_of") or as_of,
         )
-    fundamentals["refresh_status"] = refreshed.get("status")
+        fundamentals["refresh_status"] = "skipped"
     alignment = build_alignment_summary(market, events, fundamentals)
-    statuses = [
-        market.get("status"),
-        events.get("status"),
-        fundamentals.get("status"),
-    ]
+    statuses = [market.get("status"), fundamentals.get("status")]
+    if include_counterparties:
+        statuses.append(events.get("status"))
     if all(item == "completed" for item in statuses):
         status = "completed"
     elif any(item in {"completed", "partial"} for item in statuses):
@@ -312,4 +331,5 @@ def run_stock_report(
         "market": market,
         "events": events,
         "fundamentals": fundamentals,
+        "show_counterparties": include_counterparties,
     }

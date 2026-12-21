@@ -12,12 +12,14 @@ from crew_app.context import (
     snapshot,
 )
 from agent.stock_report import append_material_gaps
-from services.entry_prompts import research_links
+from crew_app.direct_answer import is_direct_query, run_direct_answer
+from services.entry_prompts import answer_sections, research_links
 from tools.figure_quote import (
     FIGURE_RULE,
     append_missing_figures,
     collect_key_figures,
     drop_unofficial_forecasts,
+    strip_extra_scores,
     strip_unit_restatements,
 )
 from tools.score_history import append_score_history
@@ -157,9 +159,17 @@ def run_stock_crew(
     as_of: Optional[str] = None,
     top_n: int = 10,
     llm: Optional[LLM] = None,
+    progress_id: str = "",
 ) -> Dict[str, Any]:
+    if is_direct_query(query):
+        return run_direct_answer(
+            query=query,
+            as_of=as_of,
+            top_n=top_n,
+            progress_id=progress_id,
+        )
     log_token = begin_log()
-    request_token = begin_request(query, as_of, top_n)
+    request_token = begin_request(query, as_of, top_n, progress_id)
     try:
         output = build_stock_crew(llm=llm, query=query).kickoff(inputs={
             "query": query,
@@ -176,6 +186,7 @@ def run_stock_crew(
     summary = drop_unasked_screen_sections(summary, query)
     figures = collect_key_figures(calls)
     summary = strip_unit_restatements(summary, figures)
+    summary = strip_extra_scores(summary, calls)
     summary = drop_unofficial_forecasts(summary, figures)
     summary = append_missing_figures(summary, figures)
     summary = append_material_gaps(summary, calls)
@@ -192,6 +203,7 @@ def run_stock_crew(
         "agents_called": agents,
         "tool_results": calls,
         "links": research_links(calls),
+        "answer_sections": answer_sections(calls),
     }
 
 

@@ -6,6 +6,11 @@ from typing import Any, Dict, List, Optional
 
 from runtime.model import get_deepseek_model
 from services.event_classification_service import build_evidence, classify_event
+from services.filing_excerpt_cache import (
+    MISS,
+    load_excerpt,
+    remember_excerpt,
+)
 from services.filing_coverage import (
     coverage_gap,
     is_annual_title,
@@ -20,7 +25,11 @@ from services.research_collection_service import (
     default_research_start,
     _fetch_with_retry,
 )
-from services.research_last_good import remember_announcements, restore_announcements
+from services.research_last_good import (
+    remember_announcements,
+    restore_announcements,
+    reuse_missing_semiannual,
+)
 from tools.announcement_facts import extract_key_figures
 from tools.figure_quote import (
     FIGURE_RULE,
@@ -29,8 +38,8 @@ from tools.figure_quote import (
     prefer_key_figures,
 )
 from tools.announcement_tools import fetch_announcements
+from services.counterparty_excerpt_service import excerpt_from_pdf
 from tools.document_tools import (
-    extract_counterparty_quotes,
     extract_pdf_text,
     resolve_cninfo_pdf,
     temporary_pdf,
@@ -279,8 +288,11 @@ def _supplement_basis_filings(collected: Dict[str, Any], stock_code: str, end_da
         seen.add(url)
 
 
-def _enrich_basis_filings(evidence: List[Dict[str, Any]]):
-    """这三类文件只抽出客户和供应商原文，不把整份年报放进回答。"""
+def _enrich_basis_filings(evidence: List[Dict[str, Any]], directory: Optional[Path] = None):
+    """这三类文件只抽出客户和供应商原文，不把整份年报放进回答。
+
+    同一公告地址已经有摘录，或已经确认没有客户供应商段落时，不再下载。
+    """
     for item in evidence:
         facts = item.setdefault("facts", {})
         if facts.get("basis_role") not in {"annual", "semiannual", "prospectus"}:
@@ -290,17 +302,74 @@ def _enrich_basis_filings(evidence: List[Dict[str, Any]]):
         url = item.get("source_url")
         if not url:
             facts["document_error"] = "没有公告地址"
+            facts["excerpt_status"] = "未取得文件"
+            continue
+        cached = load_excerpt(url, directory)
+        if cached and cached.get("quotes"):
+            _apply_excerpt_quotes(facts, item, cached["quotes"])
+            continue
+        if cached and cached.get("document_error") == MISS:
+            facts["document_error"] = MISS
+            facts["excerpt_status"] = "已读但未找到段落"
+            facts["report_name"] = item.get("title")
+            facts["source_url"] = url
             continue
         try:
             pdf_url = resolve_cninfo_pdf(url)
             with temporary_pdf(pdf_url, timeout_seconds=60, max_bytes=50 * 1024 * 1024) as path:
-                quotes = extract_counterparty_quotes(path)
-            if quotes:
-                facts["key_figures"] = quotes
-            else:
-                facts["document_error"] = "已读正文，未找到客户或供应商段落"
+                extracted = excerpt_from_pdf(path, item.get("title") or "未命名报告", url)
         except Exception as exc:
+            if cached and cached.get("key_figures"):
+                facts["key_figures"] = cached["key_figures"]
+                facts["excerpt_status"] = "已找到披露"
+                facts["report_name"] = item.get("title")
+                facts["source_url"] = url
+                continue
             facts["document_error"] = f"{type(exc).__name__}: {exc}"
+            facts["excerpt_status"] = "未取得文件"
+            continue
+        quotes = extracted.get("quotes") or []
+        if quotes:
+            _apply_excerpt_quotes(facts, item, quotes)
+            _remember_basis_excerpt(
+                url,
+                key_figures=_join_quote_texts(quotes),
+                quotes=quotes,
+                directory=directory,
+            )
+        else:
+            facts["document_error"] = MISS
+            facts["excerpt_status"] = "已读但未找到段落"
+            _remember_basis_excerpt(url, document_error=MISS, directory=directory)
+        facts["report_name"] = item.get("title")
+        facts["source_url"] = url
+
+
+def _join_quote_texts(quotes: List[Dict[str, Any]]) -> str:
+    parts = []
+    for entry in quotes:
+        text = str(entry.get("text") or "").strip()
+        if not text:
+            continue
+        parts.append(text if text.endswith(("。", "；", ";")) else text + "。")
+    return "".join(parts)
+
+
+def _apply_excerpt_quotes(facts: Dict[str, Any], item: Dict[str, Any], quotes: List[Dict[str, Any]]) -> None:
+    facts["quotes"] = quotes
+    facts["key_figures"] = _join_quote_texts(quotes)
+    facts["page"] = quotes[0].get("page")
+    facts["excerpt_status"] = "已找到披露"
+    facts["report_name"] = item.get("title")
+    facts["source_url"] = item.get("source_url")
+
+
+def _remember_basis_excerpt(url: str, directory: Optional[Path] = None, **stored):
+    """缓存写失败时保留这次已经读到的结果，不把成功读数改成失败。"""
+    try:
+        remember_excerpt(url, directory=directory, **stored)
+    except OSError:
+        return
 
 
 def _basis_read_gaps(evidence: List[Dict[str, Any]]) -> List[str]:
@@ -352,6 +421,7 @@ def run_event_research(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     use_model: bool = True,
+    include_counterparties: bool = False,
 ) -> Dict[str, Any]:
     resolved = resolve_stock(stock_code)
     if resolved.get("status") != "matched":
@@ -366,10 +436,14 @@ def run_event_research(
         save_cache(collected["cache_key"], collected)
     if not restored:
         _supplement_key_filings(collected, code, end)
-    _supplement_basis_filings(collected, code, end)
+    semiannual_note = None
+    if include_counterparties:
+        _supplement_basis_filings(collected, code, end)
+        semiannual_note = None if restored else reuse_missing_semiannual(collected, code)
     evidence = _pin_key_filings(build_evidence(collected["sources"]), collected)
     _enrich_material_announcements(evidence)
-    _enrich_basis_filings(evidence)
+    if include_counterparties:
+        _enrich_basis_filings(evidence)
     remember_announcements(code, collected, evidence)
     prefer_key_figures(evidence)
     hold_news_forecasts(evidence)
@@ -379,10 +453,15 @@ def run_event_research(
         if source.get("status") != "completed"
     ]
     announcements = collected.get("sources", {}).get("announcements") or {}
-    filing_gap = coverage_gap(announcements.get("records") or [], announcements.get("status"))
+    filing_gap = ""
+    if include_counterparties:
+        filing_gap = coverage_gap(announcements.get("records") or [], announcements.get("status"))
     if filing_gap:
         gaps.append(filing_gap)
-    gaps.extend(_basis_read_gaps(evidence))
+    if semiannual_note:
+        gaps.append(semiannual_note)
+    if include_counterparties:
+        gaps.extend(_basis_read_gaps(evidence))
     if not evidence:
         return {
             "status": "no_data",

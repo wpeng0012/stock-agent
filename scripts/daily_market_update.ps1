@@ -37,20 +37,11 @@ try {
         Write-Log "找不到 Python：$Python"
         exit 1
     }
-    Write-Log "拉取全部股票的增量日线，单只失败不影响其他股票"
-    & $Python (Join-Path $Root "src\update_market_data.py") --all --workers 5
+    Write-Log "按阶段执行行情拉取、数据发布和快照生成"
+    & $Python (Join-Path $Root "src\run_daily_update.py") --python $Python --root $Root
     $updateCode = $LASTEXITCODE
-    Write-Log "更新结束，退出码 $updateCode"
-    if ($updateCode -ne 0) {
-        Write-Log "没有可发布的增量，正式文件保持不变"
-        exit $updateCode
-    }
-
-    Write-Log "开始把新增日线追加到正式文件"
-    & $Python (Join-Path $Root "src\publish_market_data.py") --apply
-    $publishCode = $LASTEXITCODE
-    Write-Log "发布结束，退出码 $publishCode"
-    exit $publishCode
+    Write-Log "分阶段更新结束，退出码 $updateCode"
+    exit $updateCode
 }
 finally {
     if ((Test-Path $Lock) -and ((Get-Content -Path $Lock -ErrorAction SilentlyContinue | Select-Object -First 1) -eq "$PID")) {

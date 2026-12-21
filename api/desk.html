@@ -74,7 +74,8 @@
       display: block;
       margin: 0 0 0.35rem;
     }
-    input[type="text"] {
+    input[type="text"],
+    input[type="date"] {
       width: 100%;
       border: none;
       border-bottom: 1px solid var(--ink);
@@ -84,6 +85,7 @@
       font-size: 1.35rem;
       padding: 0.35rem 0 0.45rem;
     }
+    .date-row { margin: 0 0 1rem; }
     .row {
       display: flex;
       align-items: flex-end;
@@ -110,6 +112,17 @@
       white-space: pre-wrap;
       font-size: 0.95rem;
     }
+    .answer h2 {
+      margin: 1.25rem 0 0.35rem;
+      font-size: 1rem;
+      font-weight: 650;
+    }
+    .answer p { margin: 0.35rem 0; }
+    .filing-title {
+      display: block;
+      color: var(--quiet);
+      font-size: 0.85rem;
+    }
     .picks {
       margin-top: 1.5rem;
     }
@@ -131,9 +144,19 @@
       cursor: pointer;
     }
     .picks button:hover { color: var(--chosen); }
-    .picks .score {
+    .picks .meta {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 0.1rem;
       color: var(--quiet);
       font-variant-numeric: tabular-nums;
+    }
+    .picks .score {
+      color: var(--ink);
+    }
+    .picks .parts {
+      font-size: 0.8rem;
     }
     @media (max-width: 640px) {
       main { margin-top: 1.5rem; }
@@ -144,7 +167,14 @@
 <body>
   <main>
     <h1>收盘研究</h1>
-    <p class="lead">选一个常用问题，或自己写一句。分数只来自行情。</p>
+    <p class="lead">选一个常用问题，或自己写一句。分数只来自行情。 <a href="/overview">市场概况</a> <a href="/sectors">板块</a> <a href="/watch">自选</a> <a href="/report">收盘日报</a> <a href="/coverage">Top 10 覆盖</a> <a href="/validation">策略验证</a> <a href="/strategy">策略版本</a> <a href="/notes">研究记录</a> <a href="/paper">模拟组合</a> <a href="/status">运行状态</a></p>
+    <p class="note" id="session">正在读取行情截止日。</p>
+    <p class="note" id="pool">正在读取评分快照。</p>
+    <div class="date-row">
+      <label for="trade-date">交易日</label>
+      <input id="trade-date" name="trade-date" type="date">
+    </div>
+    <p class="note" id="compare">选择交易日后，90 分对照只读取已提交快照。</p>
     <div class="choices" id="choices"></div>
     <form id="desk">
       <label id="field-label" for="question">提问</label>
@@ -167,6 +197,11 @@
     const status = document.querySelector("#status");
     const picks = document.querySelector("#picks");
     const answer = document.querySelector("#answer");
+    const session = document.querySelector("#session");
+    const pool = document.querySelector("#pool");
+    const tradeDate = document.querySelector("#trade-date");
+    const compare = document.querySelector("#compare");
+    const CHANGE_CHOICES = { entered90: "entered", still90: "still", left90: "left" };
     const submit = form.querySelector(".ask");
     let choices = [];
     let selected = null;
@@ -207,6 +242,78 @@
     function showComposed() {
       const query = currentQuery();
       composed.textContent = query ? `将要提问：${query}` : "";
+    }
+
+    fetch("/stocks/session")
+      .then((response) => response.json())
+      .then((payload) => {
+        session.textContent = payload.headline || "没有读到行情截止日。";
+        if (payload.state === "late" || payload.state === "no_data" || payload.state === "partial") {
+          session.classList.add("warn");
+        }
+        if (payload.update_stage && payload.update_stage.failed_stage) {
+          session.classList.add("warn");
+        }
+      })
+      .catch(() => {
+        session.textContent = "没有读到行情截止日。";
+        session.classList.add("warn");
+      });
+
+    fetch("/stocks/snapshot")
+      .then((response) => response.json())
+      .then((payload) => {
+        if (payload.status !== "completed") {
+          pool.textContent = payload.message || "还没有已提交的评分快照。";
+          pool.classList.add("warn");
+          return;
+        }
+        pool.textContent = (
+          `${payload.pool_label}：股票池 ${payload.pool_count} 只，`
+          + `当日有行情 ${payload.quoted_count} 只，`
+          + `可评分 ${payload.eligible_count} 只，`
+          + `90分以上 ${payload.qualified_90_count} 只。`
+          + (payload.stale_count ? `缺当天行情 ${payload.stale_count} 只。` : "")
+          + (payload.note || "")
+        );
+        if (payload.stale_count) pool.classList.add("warn");
+        if (payload.data_as_of && !tradeDate.value) tradeDate.value = payload.data_as_of;
+        refreshCompare();
+      })
+      .catch(() => {
+        pool.textContent = "没有读到评分快照。";
+        pool.classList.add("warn");
+      });
+
+    tradeDate.addEventListener("change", () => {
+      refreshCompare();
+    });
+
+    async function refreshCompare() {
+      const date = tradeDate.value;
+      if (!date) return;
+      try {
+        const response = await fetch(`/stocks/score-changes?date=${encodeURIComponent(date)}&threshold=90`);
+        const payload = await response.json();
+        renderCompare(payload);
+      } catch (error) {
+        compare.textContent = "没有读到 90 分对照。";
+        compare.classList.add("warn");
+      }
+    }
+
+    function renderCompare(payload) {
+      compare.classList.remove("warn");
+      if (!payload || payload.status === "no_snapshot") {
+        compare.textContent = (payload && payload.message) || "这一天还没有已提交的评分快照。";
+        compare.classList.add("warn");
+        return;
+      }
+      const counts = payload.comparable
+        ? `新进入 ${payload.entered_count}，仍在 ${payload.still_count}，离开 ${payload.left_count}。`
+        : "新进入 无法对照，仍在 无法对照，离开 无法对照。";
+      compare.textContent = `${payload.message} ${counts} 本期批次 ${payload.current_batch_id || "无"}，上期批次 ${payload.previous_batch_id || "无"}。`;
+      if (!payload.comparable) compare.classList.add("warn");
     }
 
     fetch("/stocks/prompts")
@@ -255,7 +362,14 @@
           const name = String(stock.name || "").trim();
           if (!code || !name || seen.has(code)) continue;
           seen.add(code);
-          found.push({ code, name, score: stock.score, query: `${name}个股评价` });
+          found.push({
+            code,
+            name,
+            score: stock.score,
+            score_breakdown: stock.score_breakdown || null,
+            score_change: stock.score_change || null,
+            query: `${name}个股评价`,
+          });
         }
       }
       return found;
@@ -274,13 +388,62 @@
         button.type = "button";
         const title = document.createElement("span");
         title.textContent = `${stock.code} ${stock.name}`;
+        const meta = document.createElement("span");
+        meta.className = "meta";
         const score = document.createElement("span");
         score.className = "score";
         score.textContent = stock.score == null ? "" : String(stock.score);
-        button.append(title, score);
+        meta.append(score);
+        const parts = changeScores(stock) || partScores(stock.score_breakdown);
+        if (parts) {
+          const line = document.createElement("span");
+          line.className = "parts";
+          line.textContent = parts;
+          meta.append(line);
+        }
+        if (stock.previous_score != null && selected === "still90") {
+          score.textContent = `${stock.previous_score} → ${stock.score}`;
+        }
+        if (stock.consecutive_label) {
+          const streak = document.createElement("span");
+          streak.className = "parts";
+          streak.textContent = stock.consecutive_label;
+          meta.append(streak);
+        }
+        button.append(title, meta);
         button.addEventListener("click", () => askNamed(stock.name));
         picks.appendChild(button);
       }
+    }
+
+    function changeScores(stock) {
+      const change = stock && stock.score_change;
+      if (!change) return "";
+      if (change.status === "no_current_score") {
+        return change.reason_text || "本次无评分";
+      }
+      if (change.status === "no_previous_score") {
+        return stock.previous_score_note || "上期无评分";
+      }
+      if (change.status === "missing_previous_parts") return "缺少上期分项";
+      if (change.status !== "compared") return "";
+      const signed = (value) => {
+        const number = Number(value);
+        if (number > 0) return `+${number}`;
+        if (number < 0) return `\u2212${Math.abs(number)}`;
+        return "0";
+      };
+      return `成交额 ${signed(change.amount)} 分 · 换手 ${signed(change.turnover)} 分 · 趋势 ${signed(change.trend)} 分`;
+    }
+
+    function partScores(breakdown) {
+      if (!breakdown) return "";
+      const amount = breakdown.amount;
+      const turnover = breakdown.turnover;
+      const trend = breakdown.trend;
+      if (amount == null && turnover == null && trend == null) return "";
+      const text = (value) => (value == null ? "—" : String(value));
+      return `成交额 ${text(amount)} · 换手 ${text(turnover)} · 趋势 ${text(trend)}`;
     }
 
     function askNamed(name) {
@@ -297,6 +460,49 @@
       submitQuery(`${cleaned}个股评价`);
     }
 
+    function showStep(step) {
+      if (!step) return;
+      status.classList.remove("warn");
+      status.textContent = `正在${step}。`;
+    }
+
+    function renderAnswer(payload) {
+      answer.replaceChildren();
+      const sections = payload && payload.answer_sections;
+      if (!sections) {
+        answer.textContent = (payload && payload.summary) || "没有书面结果。";
+        return;
+      }
+      addBlock("分数", [sections.score || "没有"]);
+      const filings = sections.filings && sections.filings.length ? sections.filings : ["没有"];
+      addBlock("公告要点", filings);
+      const gaps = sections.gaps && sections.gaps.length ? sections.gaps : ["没有"];
+      addBlock("材料缺口", gaps);
+    }
+
+    function addBlock(heading, items) {
+      const block = document.createElement("section");
+      const title = document.createElement("h2");
+      title.textContent = heading;
+      block.appendChild(title);
+      for (const item of items) {
+        const paragraph = document.createElement("p");
+        if (item && typeof item === "object") {
+          if (item.title) {
+            const name = document.createElement("span");
+            name.className = "filing-title";
+            name.textContent = item.title;
+            paragraph.appendChild(name);
+          }
+          paragraph.append(item.text || "没有");
+        } else {
+          paragraph.textContent = String(item || "没有");
+        }
+        block.appendChild(paragraph);
+      }
+      answer.appendChild(block);
+    }
+
     async function submitQuery(query) {
       if (!query) {
         status.textContent = "先填写股票名称。";
@@ -304,23 +510,82 @@
         question.focus();
         return;
       }
+      if (CHANGE_CHOICES[selected]) {
+        await submitScoreChange(CHANGE_CHOICES[selected]);
+        return;
+      }
       submit.disabled = true;
       status.classList.remove("warn");
       status.textContent = "正在根据收盘数据整理结果，可能要几分钟。";
       picks.replaceChildren();
-      answer.textContent = "";
+      answer.replaceChildren();
+      const progressId = (crypto.randomUUID && crypto.randomUUID()) || `desk-${Date.now()}`;
+      let waiting = true;
+      async function pollStep() {
+        if (!waiting) return;
+        try {
+          const response = await fetch(`/stocks/progress?id=${encodeURIComponent(progressId)}`);
+          const payload = await response.json();
+          if (waiting && payload.step) showStep(payload.step);
+        } catch (error) {
+          return;
+        }
+      }
+      const timer = setInterval(pollStep, 800);
+      pollStep();
       try {
         const response = await fetch("/stocks/research", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query, top_n: 10 }),
+          body: JSON.stringify({
+            query,
+            top_n: 10,
+            progress_id: progressId,
+            as_of: tradeDate.value || null,
+          }),
         });
         const payload = await response.json();
         if (!response.ok) {
           throw new Error(payload.detail || "没有得到结果");
         }
+        waiting = false;
         renderPicks(payload);
-        answer.textContent = payload.summary || "没有书面结果。";
+        renderAnswer(payload);
+        status.textContent = "结果用于研究辅助，不构成投资建议。";
+      } catch (error) {
+        waiting = false;
+        status.textContent = error.message || "这次没有得到结果。";
+        status.classList.add("warn");
+      } finally {
+        waiting = false;
+        clearInterval(timer);
+        submit.disabled = false;
+      }
+    }
+
+    async function submitScoreChange(kind) {
+      const date = tradeDate.value;
+      if (!date) {
+        status.textContent = "先选择交易日。";
+        status.classList.add("warn");
+        return;
+      }
+      submit.disabled = true;
+      status.classList.remove("warn");
+      status.textContent = "正在读取已提交快照。";
+      picks.replaceChildren();
+      answer.replaceChildren();
+      try {
+        const response = await fetch(
+          `/stocks/score-changes?date=${encodeURIComponent(date)}&threshold=90&kind=${encodeURIComponent(kind)}`
+        );
+        const payload = await response.json();
+        if (!response.ok) {
+          throw new Error(payload.detail || "没有得到结果");
+        }
+        renderCompare(payload);
+        renderPicks({ links: payload.stocks || [] });
+        renderAnswer({ summary: payload.message || "没有书面结果。", answer_sections: null });
         status.textContent = "结果用于研究辅助，不构成投资建议。";
       } catch (error) {
         status.textContent = error.message || "这次没有得到结果。";

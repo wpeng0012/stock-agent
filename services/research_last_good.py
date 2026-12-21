@@ -1,12 +1,14 @@
 """记住一只股票上次成功取到的公告和已提取数字。
 
-6 小时缓存会过期，也会把超时结果挡住重试。这里单独保存，
-只在本次公告源没有完成时拿出来用。
+6 小时缓存会过期，也会把超时结果挡住重试。整包记录只在本次公告源没有完成时拿出来用。
+近 90 日公告已经成功、但半年报这一次没有返回时，只补上次已经抽到的半年报摘录。
 """
 import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from services.filing_coverage import is_semiannual_title
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -103,3 +105,35 @@ def restore_announcements(
     announcements["error"] = f"本次公告源没有完成，沿用 {collected_at} 的成功公告和已提取数字"
     collected["reused_announcements"] = collected_at
     return True
+
+
+def reuse_missing_semiannual(
+    collected: Dict[str, Any],
+    code: str,
+    directory: Optional[Path] = None,
+) -> Optional[str]:
+    """近90日公告已成功时，只补上次抽到的半年报摘录。没有摘录则仍写未收到。"""
+    announcements = collected.setdefault("sources", {}).setdefault("announcements", {})
+    if announcements.get("status") != "completed":
+        return None
+    records = announcements.setdefault("records", [])
+    if any(is_semiannual_title(str(record.get("title") or "")) for record in records):
+        return None
+    saved = load_last_good(code, directory)
+    if not saved:
+        return None
+    candidates = [
+        record for record in saved["records"]
+        if is_semiannual_title(str(record.get("title") or ""))
+        and record.get("key_figures")
+        and record.get("source_url")
+    ]
+    if not candidates:
+        return None
+    chosen = dict(max(candidates, key=lambda record: str(record.get("published_at") or "")))
+    chosen["basis_role"] = "semiannual"
+    chosen["reused"] = True
+    records.append(chosen)
+    collected_at = saved.get("collected_at") or ""
+    announcements["semiannual_reused_from"] = collected_at
+    return f"最近一份半年度报告本次未返回，沿用 {collected_at} 已提取的摘录。"

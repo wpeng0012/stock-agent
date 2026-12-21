@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>模拟组合</title>
+  <style>
+    :root { --paper:#eef3f1; --ink:#17211e; --quiet:#5c6b66; --line:#c9d5d0; --chosen:#17352c; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: 16px; line-height: 1.55; }
+    main { width: min(68rem, calc(100% - 2rem)); margin: 2.5rem auto 4rem; }
+    h1 { margin: 0 0 0.35rem; font-size: 1.75rem; }
+    .lead, .note { color: var(--quiet); }
+    a { color: var(--chosen); }
+    input { border: 1px solid var(--line); background: #fff; font: inherit; padding: 0.35rem 0.45rem; width: 8rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.8rem; background: #fff; }
+    th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 0.45rem 0.5rem; }
+    button { border: 1px solid var(--line); background: #fff; font: inherit; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>模拟组合</h1>
+    <p class="lead">本地账本。正式参数确认前，真实数据运行保持关闭。<a href="/validation">信号后区间涨跌幅</a> 仍按独立口径保留。</p>
+    <p class="note" id="note">正在读取账户。</p>
+    <p>
+      初始资金 <input id="cash" type="number">
+      单股仓位 <input id="pct" type="number" step="0.01">
+      费用 <input id="fee" type="number" step="0.0001">
+      滑点 <input id="slip" type="number" step="0.0001">
+      持有期 <input id="hold" type="number">
+      <button id="save" type="button">保存参数</button>
+      <button id="run" type="button">尝试真实数据运行</button>
+    </p>
+    <table>
+      <thead><tr><th>成交编号</th><th>日期</th><th>代码</th><th>方向</th><th>数量</th><th>价格</th><th>状态</th></tr></thead>
+      <tbody id="fills"></tbody>
+    </table>
+    <h2>权益曲线</h2>
+    <table>
+      <thead><tr><th>日期</th><th>现金</th><th>市值</th><th>权益</th><th>回撤</th></tr></thead>
+      <tbody id="values"></tbody>
+    </table>
+  </main>
+  <script>
+    async function load() {
+      let payload = await fetch("/stocks/paper").then((r) => r.json());
+      if (payload.status !== "completed") {
+        await fetch("/stocks/paper", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+        payload = await fetch("/stocks/paper").then((r) => r.json());
+      }
+      const params = payload.params || {};
+      document.querySelector("#cash").value = params.initial_cash;
+      document.querySelector("#pct").value = params.position_pct;
+      document.querySelector("#fee").value = params.fee_rate;
+      document.querySelector("#slip").value = params.slippage;
+      document.querySelector("#hold").value = params.hold_days;
+      document.querySelector("#note").textContent = payload.message || `现金 ${payload.cash}`;
+      const fills = document.querySelector("#fills");
+      fills.replaceChildren();
+      for (const item of payload.fills || []) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${item.fill_id}</td><td>${item.trade_date}</td><td>${item.code}</td><td>${item.side}</td><td>${item.shares}</td><td>${item.price}</td><td>${item.status}${item.reason ? " " + item.reason : ""}</td>`;
+        fills.appendChild(tr);
+      }
+      const values = document.querySelector("#values");
+      values.replaceChildren();
+      for (const item of payload.valuations || []) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${item.trade_date}</td><td>${item.cash}</td><td>${item.market_value}</td><td>${item.equity}</td><td>${item.drawdown}</td>`;
+        values.appendChild(tr);
+      }
+    }
+    document.querySelector("#save").addEventListener("click", async () => {
+      await fetch("/stocks/paper", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          confirmed: false,
+          params: {
+            initial_cash: Number(document.querySelector("#cash").value),
+            position_pct: Number(document.querySelector("#pct").value),
+            fee_rate: Number(document.querySelector("#fee").value),
+            slippage: Number(document.querySelector("#slip").value),
+            hold_days: Number(document.querySelector("#hold").value),
+            entry: "next_open",
+            exit: "hold_close",
+            unfilled: "skip",
+            benchmark: "cash",
+          },
+        }),
+      });
+      load();
+    });
+    document.querySelector("#run").addEventListener("click", async () => {
+      const payload = await fetch("/stocks/paper/run", { method: "POST" }).then((r) => r.json());
+      document.querySelector("#note").textContent = payload.message;
+    });
+    load();
+  </script>
+</body>
+</html>

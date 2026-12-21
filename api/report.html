@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>收盘日报</title>
+  <style>
+    :root { --paper:#eef3f1; --ink:#17211e; --quiet:#5c6b66; --line:#c9d5d0; --chosen:#17352c; --warn:#8d3d32; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: 16px; line-height: 1.55; }
+    main { width: min(68rem, calc(100% - 2rem)); margin: 2.5rem auto 4rem; }
+    h1 { margin: 0 0 0.35rem; font-size: 1.75rem; }
+    h2 { margin: 1.6rem 0 0.5rem; font-size: 1.15rem; }
+    .lead, .note { color: var(--quiet); }
+    a { color: var(--chosen); }
+    input[type="date"] { border: 1px solid var(--line); background: #fff; font: inherit; padding: 0.4rem 0.5rem; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.8rem; background: #fff; }
+    th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 0.45rem 0.5rem; vertical-align: top; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.75rem; margin: 1rem 0; }
+    .stats div { background: #fff; border: 1px solid var(--line); padding: 0.7rem; }
+    .stats strong { display: block; font-size: 1.2rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>收盘日报</h1>
+    <p class="lead">按交易日查看已归档的收盘结果。<a href="/">收盘研究</a> <a href="/overview">市场概况</a> <a href="/watch">自选</a> <a href="/coverage">Top 10 覆盖</a></p>
+    <label for="trade-date">交易日</label>
+    <input id="trade-date" type="date">
+    <p class="note" id="scope">正在读取日报。</p>
+    <p class="note"><a id="download" href="#">下载 Markdown</a></p>
+    <div class="stats" id="stats"></div>
+    <h2>Top 10</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>代码</th><th>名称</th><th>分数</th><th>当时财务</th><th>详情</th></tr></thead>
+        <tbody id="top10"></tbody>
+      </table>
+    </div>
+    <h2>90 分名单变化</h2>
+    <p class="note" id="changes"></p>
+    <p>
+      <a id="entered-link" href="#">新进入名单</a>
+      <a id="still-link" href="#">仍在名单</a>
+      <a id="left-link" href="#">离开名单</a>
+    </p>
+    <h2>板块与风险摘要</h2>
+    <p class="note" id="extra-note"></p>
+    <h2>自选摘要</h2>
+    <p class="note" id="watch-note"></p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>代码</th><th>名称</th><th>变化</th><th>当日分数</th><th>备注</th><th>详情</th></tr></thead>
+        <tbody id="watch"></tbody>
+      </table>
+    </div>
+  </main>
+  <script>
+    const labels = { entered: "进入", still: "仍在", left: "离开", no_score: "无评分", below: "未达标" };
+    const tradeDate = document.querySelector("#trade-date");
+    const scope = document.querySelector("#scope");
+    const stats = document.querySelector("#stats");
+    const top10 = document.querySelector("#top10");
+    const changes = document.querySelector("#changes");
+    const watchBody = document.querySelector("#watch");
+    const watchNote = document.querySelector("#watch-note");
+    const download = document.querySelector("#download");
+
+    function pct(value) {
+      if (value == null) return "—";
+      return `${(value * 100).toFixed(2)}%`;
+    }
+
+    function financeText(item) {
+      const periods = ((item.financials || {}).periods) || [];
+      if (!periods.length) return "当时可见财务尚未从原文核对";
+      return periods.map((period) => `${period.title} ${period.text || ""}`).join("；");
+    }
+
+    async function load() {
+      const day = tradeDate.value;
+      if (!day) return;
+      history.replaceState(null, "", `/report?date=${encodeURIComponent(day)}`);
+      download.href = `/stocks/close-report/markdown?date=${encodeURIComponent(day)}`;
+      const payload = await fetch(`/stocks/close-report?date=${encodeURIComponent(day)}`).then((r) => r.json());
+      if (payload.status !== "completed") {
+        scope.textContent = payload.message || "没有读到收盘日报。";
+        return;
+      }
+      const overview = payload.overview || {};
+      scope.textContent = (
+        `${payload.trade_date} 批次 ${payload.batch_id}，规则 ${payload.rule_version}。`
+        + `生成时间 ${payload.generated_at}。市场和名单绑定这一批次。`
+        + (payload.reused ? " 再次打开沿用已归档报告。" : "")
+      );
+      const cells = [
+        ["上涨", overview.up_count],
+        ["下跌", overview.down_count],
+        ["平盘", overview.flat_count],
+        ["90分以上", `${overview.qualified_90_count} / ${overview.eligible_count} ≈ ${pct(overview.qualified_ratio)}`],
+        ["新进入", overview.entered_count],
+        ["仍在", overview.still_count],
+        ["离开", overview.left_count],
+      ];
+      stats.replaceChildren();
+      for (const [label, value] of cells) {
+        const box = document.createElement("div");
+        box.innerHTML = `<span>${label}</span><strong>${value}</strong>`;
+        stats.appendChild(box);
+      }
+      top10.replaceChildren();
+      for (const item of payload.top10 || []) {
+        const tr = document.createElement("tr");
+        const detail = `/detail?code=${item.code}&date=${payload.trade_date}&batch=${encodeURIComponent(payload.batch_id)}&group=top10&from=report`;
+        tr.innerHTML = `<td>${item.code}</td><td>${item.name || ""}</td><td>${item.score == null ? "—" : item.score}</td><td></td><td><a href="${detail}">详情</a></td>`;
+        tr.children[3].textContent = financeText(item);
+        top10.appendChild(tr);
+      }
+      changes.textContent = `新进入 ${overview.entered_count}，仍在 ${overview.still_count}，离开 ${overview.left_count}。`;
+      document.querySelector("#entered-link").href = `/overview?date=${encodeURIComponent(payload.trade_date)}`;
+      document.querySelector("#still-link").href = `/validation?group=still&date=${encodeURIComponent(payload.trade_date)}`;
+      document.querySelector("#left-link").href = `/validation?group=left&date=${encodeURIComponent(payload.trade_date)}`;
+      const sectors = payload.sectors || {};
+      const risks = payload.risks || {};
+      document.querySelector("#extra-note").textContent = payload.reused && !payload.sectors
+        ? "这份归档生成时还没有板块和风险摘要，原文保持不变。"
+        : `${sectors.message || ("板块 " + ((sectors.sectors || []).length) + " 个")}。${risks.message || ("风险事项 " + ((risks.events || []).length) + " 条")}。`;
+      const watch = payload.watch || {};
+      watchNote.textContent = `自选摘要生成时间 ${watch.generated_at || payload.generated_at}。之后改自选或备注不会改这份归档。`;
+      watchBody.replaceChildren();
+      for (const item of watch.items || []) {
+        const tr = document.createElement("tr");
+        const detail = `/detail?code=${item.code}&date=${payload.trade_date}&batch=${encodeURIComponent(payload.batch_id)}&from=report`;
+        tr.innerHTML = `<td>${item.code}</td><td>${item.name || ""}</td><td>${labels[item.kind] || item.kind || "—"}</td><td>${item.score == null ? "—" : item.score}</td><td>${item.note || ""}</td><td><a href="${detail}">详情</a></td>`;
+        watchBody.appendChild(tr);
+      }
+    }
+
+    const query = new URLSearchParams(location.search);
+    tradeDate.value = query.get("date") || "2026-12-18";
+    tradeDate.addEventListener("change", load);
+    load().catch(() => {
+      scope.textContent = "没有读到收盘日报。";
+    });
+  </script>
+</body>
+</html>

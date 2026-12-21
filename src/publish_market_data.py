@@ -8,7 +8,10 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+from services.data_audit_service import refresh_coverage_snapshot
 from services.data_publish_service import publish_batch, validate_publish_batch
+from services.score_snapshot_service import generate_score_snapshot
+from services.update_recovery_service import write_last_publish
 
 
 PRICE_PREVIEW = BASE_DIR / "output" / "market_update_preview.csv"
@@ -31,6 +34,11 @@ def parse_args():
         type=float,
         default=0.05,
         help="允许日期落后股票的最大比例，默认0.05",
+    )
+    parser.add_argument(
+        "--skip-snapshot",
+        action="store_true",
+        help="只发布行情，快照留给单独阶段生成",
     )
     return parser.parse_args()
 
@@ -61,6 +69,19 @@ def main():
         print("发布成功")
         print("备份目录：", result["backup_dir"])
         print("数据日期：", result["validation"]["data_as_of"])
+        coverage = refresh_coverage_snapshot()
+        print(
+            "覆盖：",
+            f"{coverage.get('latest_price_count')}/{coverage.get('price_codes')}",
+            "完整" if coverage.get("complete_for_expected_session") else "未齐",
+        )
+        trade_date = coverage.get("data_as_of") or result["validation"]["data_as_of"]
+        write_last_publish(str(trade_date)[:10])
+        if args.skip_snapshot:
+            print("本次只发布行情，快照尚未生成")
+            return
+        snapshot = generate_score_snapshot(str(trade_date)[:10])
+        print("评分快照：", snapshot.get("batch_id"), "记录", snapshot.get("row_count"))
     else:
         result = validate_publish_batch(
             price_preview_file=PRICE_PREVIEW,

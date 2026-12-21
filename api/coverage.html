@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Top 10 公告覆盖</title>
+  <style>
+    :root { --paper:#eef3f1; --ink:#17211e; --quiet:#5c6b66; --line:#c9d5d0; --chosen:#17352c; --warn:#8d3d32; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: 16px; line-height: 1.55; }
+    main { width: min(78rem, calc(100% - 2rem)); margin: 2.5rem auto 4rem; }
+    h1 { margin: 0 0 0.35rem; font-size: 1.75rem; }
+    h2 { margin: 1.6rem 0 0.5rem; font-size: 1.15rem; }
+    .lead, .note { color: var(--quiet); }
+    a { color: var(--chosen); }
+    input[type="date"] { border: 1px solid var(--line); background: #fff; font: inherit; padding: 0.4rem 0.5rem; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.8rem; background: #fff; }
+    th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 0.45rem 0.5rem; vertical-align: top; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Top 10 公告覆盖</h1>
+    <p class="lead">按已保存报告清单核对营业收入和归母净利润。报告期数和 PDF 版本数分开计。<a href="/report">收盘日报</a> <a href="/">收盘研究</a></p>
+    <label for="trade-date">交易日</label>
+    <input id="trade-date" type="date">
+    <p class="note" id="scope">正在读取覆盖结果。</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>代码</th><th>名称</th><th>应核对报告期</th><th>报告期数</th><th>PDF 版本数</th>
+            <th>两项均确认</th><th>仅确认一项</th><th>未找到公告</th><th>失败原因</th><th>详情</th>
+          </tr>
+        </thead>
+        <tbody id="summary"></tbody>
+      </table>
+    </div>
+    <h2>版本明细</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>代码</th><th>报告期</th><th>版本</th><th>公告日</th><th>核对结果</th><th>原文</th>
+          </tr>
+        </thead>
+        <tbody id="detail"></tbody>
+      </table>
+    </div>
+  </main>
+  <script>
+    const tradeDate = document.querySelector("#trade-date");
+    const scope = document.querySelector("#scope");
+    const summary = document.querySelector("#summary");
+    const detail = document.querySelector("#detail");
+
+    function text(value) {
+      return value == null || value === "" ? "—" : String(value);
+    }
+
+    async function load() {
+      const day = tradeDate.value;
+      if (!day) return;
+      history.replaceState(null, "", `/coverage?date=${encodeURIComponent(day)}`);
+      const payload = await fetch(`/stocks/filing-coverage?date=${encodeURIComponent(day)}`).then((r) => r.json());
+      if (payload.status !== "completed") {
+        scope.textContent = payload.message || "没有读到覆盖结果。";
+        return;
+      }
+      scope.textContent = `${payload.trade_date} Top 10 共 ${payload.stock_count} 只。更正版本单独计数，不增加报告期数。`;
+      summary.replaceChildren();
+      detail.replaceChildren();
+      for (const item of payload.stocks || []) {
+        const tr = document.createElement("tr");
+        const missing = (item.missing_announcements || []).map((row) => row.report_period).join("、") || "—";
+        const reasons = (item.failure_reasons || []).join("；") || "—";
+        const detailHref = `/detail?code=${item.code}&date=${payload.trade_date}&group=top10&from=coverage`;
+        tr.innerHTML = `<td>${item.code}</td><td>${text(item.name)}</td><td>${(item.expected_periods || []).join("、")}</td><td>${item.period_count}</td><td>${item.pdf_version_count}</td><td>${item.both_confirmed}</td><td>${item.one_confirmed}</td><td>${missing}</td><td></td><td><a href="${detailHref}">详情</a></td>`;
+        tr.children[8].textContent = reasons;
+        summary.appendChild(tr);
+        for (const version of item.versions || []) {
+          const row = document.createElement("tr");
+          const kind = version.version_kind === "correction" ? "更正" : "首次";
+          const result = version.status === "both" ? "两项均确认" : version.status === "one" ? "仅确认一项" : (version.failure_reason || version.status);
+          row.innerHTML = `<td>${item.code}</td><td>${version.report_period}</td><td>${kind} ${text(version.title)}</td><td>${text(version.published_at)}</td><td></td><td></td>`;
+          row.children[4].textContent = result;
+          if (version.source_url) {
+            const link = document.createElement("a");
+            link.href = version.source_url;
+            link.target = "_blank";
+            link.rel = "noreferrer";
+            link.textContent = "公告";
+            row.children[5].appendChild(link);
+          }
+          detail.appendChild(row);
+        }
+      }
+    }
+
+    const query = new URLSearchParams(location.search);
+    tradeDate.value = query.get("date") || "2026-12-18";
+    tradeDate.addEventListener("change", load);
+    load().catch(() => {
+      scope.textContent = "没有读到覆盖结果。";
+    });
+  </script>
+</body>
+</html>

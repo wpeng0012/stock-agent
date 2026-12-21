@@ -6,13 +6,18 @@ from typing import Any, Dict, Optional
 
 from crewai.tools import tool
 
-from crew_app.context import current_request, record, snapshot
+from crew_app.context import current_request, record, set_progress, snapshot
 from tools.fundamental_tools import query_fundamentals
 from tools.review_tools import review_results
-from tools.score_history import history_slice_from_query, requested_min_score, take_history_slice
+from tools.score_history import (
+    history_slice_from_query,
+    requested_min_score,
+    take_history_slice,
+)
 from tools.screening_tools import score_floor_from_query, screen_candidates
 from services.screen_context_service import attach_screen_context
 from agent.stock_report import run_stock_report
+from services.financial_compare import asks_for_suppliers
 
 
 def _dump(tool_name: str, result: Dict[str, Any]) -> str:
@@ -128,6 +133,25 @@ def drop_skipped_stock_sections(summary: str, calls, query: str = "") -> str:
     return "\n\n".join(kept).strip()
 
 
+def execute_screen(query: str, as_of, top_n: int) -> Dict[str, Any]:
+    """筛选，并在离开名单上对照本次完整评分。调用方决定要不要再写回答。"""
+    floor = requested_min_score(query, score_floor_from_query)
+    kind = history_slice_from_query(query)
+    result = screen_candidates(
+        as_of=as_of,
+        top_n=int(top_n),
+        min_score=floor,
+    )
+    scored_now = result.pop("_scored_now", None)
+    if result.get("status") == "completed" and kind:
+        return take_history_slice(result, kind, scored_now)
+    if result.get("status") == "completed" and floor is None:
+        attach_screen_context(result, as_of=as_of)
+    elif floor is not None:
+        result["context_note"] = "按分数线返回全部达标股票。公告和财务不参与分数，也不附在这份名单上。"
+    return result
+
+
 def _as_of(value: str) -> Any:
     request = current_request()
     if "as_of" in request:
@@ -147,30 +171,20 @@ def screen_stocks(as_of: str = "", top_n: int = 10) -> str:
             "message": "这个问题是单只股票，不跑全市场筛选。",
         }
         return _dump("screen_stocks", result)
+    set_progress("筛选")
     query = str(request.get("query") or "")
     limit = request.get("top_n", top_n)
-    floor = requested_min_score(query, score_floor_from_query)
-    kind = history_slice_from_query(query)
     try:
-        result = screen_candidates(
-            as_of=_as_of(as_of),
-            top_n=int(limit),
-            min_score=floor,
-        )
-        if result.get("status") == "completed" and kind:
-            result = take_history_slice(result, kind)
-        elif result.get("status") == "completed" and floor is None:
-            attach_screen_context(result, as_of=_as_of(as_of))
-        elif floor is not None:
-            result["context_note"] = "按分数线返回全部达标股票。公告和财务不参与分数，也不附在这份名单上。"
+        result = execute_screen(query, _as_of(as_of), int(limit))
     except Exception as exc:
         result = {"status": "no_data", "stocks": [], "message": f"{type(exc).__name__}: {exc}"}
+    set_progress("写回答")
     return _dump("screen_stocks", result)
 
 
 @tool("query_stock")
 def query_one_stock(stock: str, as_of: str = "") -> str:
-    """查询一只股票的完整报告。含行情分数、公告新闻和财务，分数只来自行情。全市场筛选不要调用。"""
+    """查询一只股票。没问供应商时返回行情分数和近三年财务；问了供应商才检索原文。分数只来自行情。全市场筛选不要调用。"""
     request = current_request()
     if not question_jobs(str(request.get("query") or ""))["stock_report"]:
         result = {
@@ -178,23 +192,34 @@ def query_one_stock(stock: str, as_of: str = "") -> str:
             "message": "这个问题是筛选，不做单只股票报告。",
         }
         return _dump("query_stock", result)
+    query = str(current_request().get("query") or "")
+    set_progress("读公告" if asks_for_suppliers(query) else "读财务")
     try:
-        result = run_stock_report(stock=stock, as_of=_as_of(as_of), explain=False)
+        result = run_stock_report(
+            stock=stock,
+            as_of=_as_of(as_of),
+            explain=False,
+            include_counterparties=asks_for_suppliers(query),
+        )
     except Exception as exc:
         result = {"status": "no_data", "message": f"{type(exc).__name__}: {exc}"}
+    set_progress("写回答")
     return _dump("query_stock", result)
 
 
 @tool("research_events")
 def research_events(stock: str, start_date: str = "", end_date: str = "") -> str:
     """研究一只股票的公告和新闻。不写日期时默认取截止日前89天。只返回带来源编号的结果。"""
+    set_progress("读公告")
     try:
         from services.event_research_service import run_event_research
 
+        query = str(current_request().get("query") or "")
         result = run_event_research(
             stock_code=stock,
             start_date=start_date.strip() or None,
             end_date=end_date.strip() or None,
+            include_counterparties=asks_for_suppliers(query),
         )
     except Exception as exc:
         result = {
@@ -203,6 +228,7 @@ def research_events(stock: str, start_date: str = "", end_date: str = "") -> str
             "evidence": [],
             "message": f"{type(exc).__name__}: {exc}",
         }
+    set_progress("写回答")
     return _dump("research_events", result)
 
 

@@ -68,7 +68,11 @@ def requested_min_score(query: str, floor_from_query) -> Optional[int]:
     return None
 
 
-def take_history_slice(result: Dict[str, Any], kind: str) -> Dict[str, Any]:
+def take_history_slice(
+    result: Dict[str, Any],
+    kind: str,
+    scored_now: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """只留下对照中的一类。整份达标名单不再附在同一次结果里。"""
     history = result.get("history") or {}
     previous = history.get("previous_as_of")
@@ -104,7 +108,55 @@ def take_history_slice(result: Dict[str, Any], kind: str) -> Dict[str, Any]:
         f"这是相较{previous}{SLICE_LABELS[kind]}的股票，不是全部达标名单。"
         "公告和财务不附在这份名单上。"
     )
+    if kind == "left" and scored_now is not None:
+        apply_left_score_changes(result["stocks"], scored_now)
     return result
+
+
+def apply_left_score_changes(
+    stocks: List[Dict[str, Any]],
+    scored_now: Dict[str, Dict[str, Any]],
+) -> None:
+    """离开名单用上一份快照做基准，减去本次完整评分。不改评分公式。"""
+    for stock in stocks:
+        breakdown = stock.get("score_breakdown") if isinstance(stock.get("score_breakdown"), dict) else {}
+        previous = {
+            "score": stock.get("score"),
+            "amount": breakdown.get("amount"),
+            "turnover": breakdown.get("turnover"),
+            "trend": breakdown.get("trend"),
+        }
+        current = scored_now.get(str(stock.get("code") or ""))
+        stock["previous_score"] = previous["score"]
+        stock["score_change"] = _score_change(previous, current)
+        if stock["score_change"]["status"] == "no_current_score":
+            stock["score"] = None
+            stock["score_breakdown"] = None
+        elif current:
+            stock["score"] = current.get("score")
+            stock["score_breakdown"] = {
+                "amount": current.get("amount"),
+                "turnover": current.get("turnover"),
+                "trend": current.get("trend"),
+            }
+
+
+def _score_change(
+    previous: Dict[str, Any],
+    current: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    parts = ("amount", "turnover", "trend")
+    if not current or any(current.get(part) is None for part in parts) or current.get("score") is None:
+        return {"status": "no_current_score"}
+    if any(previous.get(part) is None for part in parts):
+        return {"status": "missing_previous_parts"}
+    return {
+        "status": "compared",
+        "amount": int(current["amount"]) - int(previous["amount"]),
+        "turnover": int(current["turnover"]) - int(previous["turnover"]),
+        "trend": int(current["trend"]) - int(previous["trend"]),
+        "total": int(current["score"]) - int(previous["score"]),
+    }
 
 
 def append_score_history(summary: str, calls: List[Dict[str, Any]]) -> str:

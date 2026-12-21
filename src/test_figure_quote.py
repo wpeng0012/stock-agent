@@ -13,6 +13,7 @@ from tools.figure_quote import (
     keeps_original_figure,
     lock_quoted_figures,
     prefer_key_figures,
+    strip_extra_scores,
     strip_unit_restatements,
 )
 
@@ -76,13 +77,14 @@ def main():
 
     figures = [PLACEMENT, PLEDGE, EARNINGS, SUBSIDY, BUYBACK]
     converted = (
-        "年初至报告期末净利润3,282,992.74元，合328.30万元。"
+        "年初至报告期末净利润3,282,992.74元，合328.30万元，换算为 328.299274 万元。"
         "募集资金不超过30,000.00万元（3亿元），投向HDI印制电路板项目。"
         "收到政府补助940万元。回购注销40万股。"
         "徐缓累计质押27,000,000股（2,700万股）。"
     )
     cleaned = strip_unit_restatements(converted, figures)
     assert "328.30万元" not in cleaned
+    assert "328.299274" not in cleaned
     assert "3,282,992.74元" in cleaned
     assert "3亿元" not in cleaned
     assert "30,000.00万元" in cleaned
@@ -129,6 +131,33 @@ def main():
     }]
     hold_news_forecasts(untouched)
     assert "5,600" in untouched[0]["title"]
+    scored = (
+        "行情分数 30/100。成交额 0/40，换手 30/30，趋势 0/30。"
+        "另写综合评分 49.00/100。"
+        "成交额满分40，换手满分30，趋势满分30，合计满分100。"
+    )
+    calls = [{"tool": "query_stock", "result": {
+        "score": 30,
+        "score_source": "market",
+        "score_breakdown": {"amount": 0, "turnover": 30, "trend": 0},
+    }}]
+    kept_score = strip_extra_scores(scored, calls)
+    assert "30/100" in kept_score
+    assert "49" not in kept_score
+    assert "0/40" in kept_score
+    assert "30/30" in kept_score
+    assert "合计满分100" in kept_score
+    listed = strip_extra_scores("90/100 与 100/100 保留，49/100 删掉。", [{
+        "tool": "screen_stocks",
+        "result": {"stocks": [
+            {"score": 90, "score_breakdown": {"amount": 30, "turnover": 30, "trend": 30}},
+            {"score": 100, "score_breakdown": {"amount": 40, "turnover": 30, "trend": 30}},
+        ]},
+    }])
+    assert "90/100" in listed
+    assert "100/100" in listed
+    assert "49/100" not in listed
+    assert strip_extra_scores(scored, []) == scored
     print("通过：改名、换算单位和三级新闻业绩预告都会收回原文")
 
 

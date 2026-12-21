@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>策略版本</title>
+  <style>
+    :root { --paper:#eef3f1; --ink:#17211e; --quiet:#5c6b66; --line:#c9d5d0; --chosen:#17352c; --warn:#8d3d32; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: 16px; line-height: 1.55; }
+    main { width: min(72rem, calc(100% - 2rem)); margin: 2.5rem auto 4rem; }
+    h1 { margin: 0 0 0.35rem; font-size: 1.75rem; }
+    .lead, .note { color: var(--quiet); }
+    a { color: var(--chosen); }
+    input, select { border: 1px solid var(--line); background: #fff; font: inherit; padding: 0.35rem 0.45rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.8rem; background: #fff; }
+    th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 0.45rem 0.5rem; }
+    button { border: 1px solid var(--line); background: #fff; font: inherit; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>策略版本</h1>
+    <p class="lead">保存筛选条件并按版本重跑。V1 保留为比较基线。<a href="/validation">策略验证</a> <a href="/">收盘研究</a></p>
+    <p>
+      <input id="name" type="text" placeholder="策略名称" value="高分且成交额满分">
+      <input id="min-score" type="number" value="90"> 总分 ≥
+      <input id="amount" type="number" value="40"> 成交额项 =
+      <button id="save" type="button">保存条件</button>
+    </p>
+    <p>
+      <label for="trade-date">交易日</label>
+      <input id="trade-date" type="date" value="2026-12-18">
+      <select id="version"></select>
+      <button id="run" type="button">生成名单</button>
+    </p>
+    <p class="note" id="note">正在读取策略版本。</p>
+    <table>
+      <thead><tr><th>代码</th><th>名称</th><th>总分</th><th>成交额项</th><th>详情</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <h2>两个版本比较</h2>
+    <p>
+      <select id="left"></select>
+      <select id="right"></select>
+      <select id="horizon">
+        <option value="1">1 日</option>
+        <option value="3">3 日</option>
+        <option value="5" selected>5 日</option>
+        <option value="10">10 日</option>
+        <option value="20">20 日</option>
+      </select>
+      <button id="compare" type="button">比较</button>
+      <a id="export" href="#">下载逐条明细</a>
+    </p>
+    <p class="note" id="compare-note"></p>
+    <table>
+      <thead><tr><th>期限</th><th>左侧信号</th><th>右侧信号</th><th>同日等权差</th></tr></thead>
+      <tbody id="windows"></tbody>
+    </table>
+  </main>
+  <script>
+    const note = document.querySelector("#note");
+    const version = document.querySelector("#version");
+    const left = document.querySelector("#left");
+    const right = document.querySelector("#right");
+
+    async function loadVersions() {
+      const payload = await fetch("/stocks/strategies").then((r) => r.json());
+      for (const box of [version, left, right]) {
+        box.replaceChildren();
+        for (const item of payload.items || []) {
+          const option = document.createElement("option");
+          option.value = item.version_id;
+          option.textContent = `${item.name} (${item.version_id})`;
+          box.appendChild(option);
+        }
+      }
+      if (right.options.length > 1) right.selectedIndex = 0;
+      note.textContent = `已保存 ${payload.items.length} 个版本。V1 作为比较基线。`;
+    }
+
+    document.querySelector("#save").addEventListener("click", async () => {
+      const rule = { min_score: Number(document.querySelector("#min-score").value) };
+      if (document.querySelector("#amount").value !== "") rule.score_amount = Number(document.querySelector("#amount").value);
+      await fetch("/stocks/strategies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: document.querySelector("#name").value, rule }),
+      });
+      loadVersions();
+    });
+
+    document.querySelector("#run").addEventListener("click", async () => {
+      const day = document.querySelector("#trade-date").value;
+      const payload = await fetch(`/stocks/strategies/run?version_id=${encodeURIComponent(version.value)}&date=${encodeURIComponent(day)}`).then((r) => r.json());
+      note.textContent = `${payload.name || ""} ${payload.trade_date || day} 共 ${payload.count || 0} 只，批次 ${payload.batch_id || "—"}。`;
+      const rows = document.querySelector("#rows");
+      rows.replaceChildren();
+      for (const item of payload.stocks || []) {
+        const tr = document.createElement("tr");
+        const detail = `/detail?code=${item.code}&date=${payload.trade_date}&batch=${encodeURIComponent(payload.batch_id)}&from=strategy`;
+        tr.innerHTML = `<td>${item.code}</td><td>${item.name || ""}</td><td>${item.score}</td><td>${item.score_amount}</td><td><a href="${detail}">详情</a></td>`;
+        rows.appendChild(tr);
+      }
+    });
+
+    document.querySelector("#compare").addEventListener("click", async () => {
+      const day = document.querySelector("#trade-date").value;
+      const horizon = document.querySelector("#horizon").value;
+      const search = new URLSearchParams({ left: left.value, right: right.value, date: day, horizon });
+      const payload = await fetch(`/stocks/strategies/compare?${search}`).then((r) => r.json());
+      document.querySelector("#compare-note").textContent = (
+        `信号 ${payload.signal_count}，有效 ${payload.valid_count}，同日等权差 ${payload.same_day_equal_weight_diff == null ? "—" : payload.same_day_equal_weight_diff}。`
+      );
+      document.querySelector("#export").href = `/stocks/strategies/compare/export?${search}`;
+      const windows = document.querySelector("#windows");
+      windows.replaceChildren();
+      for (const item of Object.values(payload.windows || {})) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${item.horizon}</td><td>${item.left_signal_count}</td><td>${item.right_signal_count}</td><td>${item.same_day_equal_weight_diff == null ? "—" : item.same_day_equal_weight_diff}</td>`;
+        windows.appendChild(tr);
+      }
+    });
+
+    loadVersions();
+  </script>
+</body>
+</html>

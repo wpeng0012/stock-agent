@@ -84,9 +84,15 @@ def _context_written(text: str, stock: Dict[str, Any]) -> bool:
         return False
     tail = text[position:]
     summary = stock.get("financial_summary") or {}
-    revenue = summary.get("revenue")
-    if revenue is not None and _plain_number(revenue) not in tail:
-        return False
+    periods = summary.get("periods") or []
+    if periods:
+        marker_text = periods[-1].get("text") or ""
+        if marker_text and marker_text not in tail:
+            return False
+    else:
+        revenue = summary.get("revenue")
+        if revenue is not None and _plain_number(revenue) not in tail:
+            return False
     for item in (stock.get("filing_highlights") or {}).get("items") or []:
         figures = item.get("key_figures")
         if figures and figures not in tail:
@@ -97,8 +103,12 @@ def _context_written(text: str, stock: Dict[str, Any]) -> bool:
 def _context_line(stock: Dict[str, Any]) -> str:
     summary = stock.get("financial_summary") or {}
     parts = [f"{stock.get('code')} {stock.get('name')} {stock.get('score')}"]
-    if summary.get("status") == "no_data":
-        parts.append(summary.get("message") or "本地没有该股票的财务摘要")
+    periods = summary.get("periods") or []
+    if periods:
+        bits = [f"{item.get('title')}：{item.get('text')}" for item in periods if item.get("text")]
+        parts.append("财务：" + "；".join(bits))
+    elif summary.get("status") in {"no_data", "failed"}:
+        parts.append(summary.get("message") or "近3年财务没有取到。")
     elif summary:
         parts.append(
             "财务：报告期"
@@ -106,6 +116,8 @@ def _context_line(stock: Dict[str, Any]) -> str:
             f"营业收入{_plain_number(summary.get('revenue'))}，"
             f"净利润{_plain_number(summary.get('net_profit'))}"
         )
+    for gap in summary.get("gaps") or []:
+        parts.append(gap)
     filings = stock.get("filing_highlights") or {}
     if filings.get("status") == "failed":
         parts.append(filings.get("message") or "公告没有取到")
@@ -228,6 +240,15 @@ def screen_candidates(
 
     # 调用公共评分函数
     latest = calculate_scores(latest)
+    scored_now = {
+        str(row["code"]).zfill(6): {
+            "score": int(row["score"]),
+            "amount": int(row["score_amount"]),
+            "turnover": int(row["score_turnover"]),
+            "trend": int(row["score_trend"]),
+        }
+        for _, row in latest.iterrows()
+    }
 
     # 按总分降序排列，同分时按股票代码排列
     latest = latest.sort_values(
@@ -274,4 +295,5 @@ def screen_candidates(
     }
     if min_score is not None:
         result["history"] = remember_score_list(result, history_dir)
+        result["_scored_now"] = scored_now
     return result

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>自选变化</title>
+  <style>
+    :root { --paper:#eef3f1; --ink:#17211e; --quiet:#5c6b66; --line:#c9d5d0; --chosen:#17352c; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: 16px; line-height: 1.55; }
+    main { width: min(68rem, calc(100% - 2rem)); margin: 2.5rem auto 4rem; }
+    h1 { margin: 0 0 0.35rem; font-size: 1.75rem; }
+    .lead, .note { color: var(--quiet); }
+    a { color: var(--chosen); }
+    input[type="date"], input[type="text"] { border: 1px solid var(--line); background: #fff; font: inherit; padding: 0.4rem 0.5rem; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.8rem; background: #fff; }
+    th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 0.45rem 0.5rem; vertical-align: top; white-space: nowrap; }
+    button { border: 1px solid var(--line); background: #fff; font: inherit; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>自选变化</h1>
+    <p class="lead">按所选交易日看自选股进入、仍在、离开或无评分。<a href="/overview">市场概况</a> <a href="/report">收盘日报</a> <a href="/">收盘研究</a></p>
+    <label for="trade-date">交易日</label>
+    <input id="trade-date" type="date">
+    <p class="note" id="note">正在读取自选。</p>
+    <h2>公告与风险提醒</h2>
+    <table>
+      <thead><tr><th>代码</th><th>类型</th><th>标题</th><th>返回</th></tr></thead>
+      <tbody id="notices"></tbody>
+    </table>
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>代码</th><th>名称</th><th>变化</th><th>当日分数</th><th>上期分数</th><th>备注</th><th>详情</th><th></th></tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    </div>
+  </main>
+  <script>
+    const labels = { entered: "进入", still: "仍在", left: "离开", no_score: "无评分", below: "未达标" };
+    const tradeDate = document.querySelector("#trade-date");
+    const note = document.querySelector("#note");
+    const body = document.querySelector("#rows");
+
+    async function load() {
+      const day = tradeDate.value;
+      history.replaceState(null, "", `/watch?date=${encodeURIComponent(day)}`);
+      const payload = await fetch(`/stocks/watch-changes?date=${encodeURIComponent(day)}`).then((r) => r.json());
+      if (payload.status !== "completed") {
+        note.textContent = payload.message || "没有读到自选变化。";
+        return;
+      }
+      note.textContent = `${payload.trade_date} 当前批次 ${payload.batch_id}。同一批次重复打开不会新增提醒。修订批次会另记一行。`;
+      const notices = document.querySelector("#notices");
+      notices.replaceChildren();
+      for (const item of payload.notices || []) {
+        const tr = document.createElement("tr");
+        const href = item.source_url || `/detail?code=${item.code}&date=${item.snapshot_date || payload.trade_date}&from=watch`;
+        tr.innerHTML = `<td>${item.code}</td><td>${item.kind}</td><td></td><td><a href="${href}">查看</a></td>`;
+        tr.children[2].textContent = item.title || "";
+        notices.appendChild(tr);
+      }
+      if (!(payload.notices || []).length) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td colspan="4">这一天没有新的公告提醒。</td>`;
+        notices.appendChild(tr);
+      }
+      body.replaceChildren();
+      for (const item of payload.alerts || []) {
+        const tr = document.createElement("tr");
+        const detail = `/detail?code=${item.code}&date=${item.trade_date}&batch=${encodeURIComponent(item.batch_id)}&from=watch`;
+        tr.innerHTML = `
+          <td>${item.code}</td>
+          <td>${item.name || ""}</td>
+          <td>${labels[item.kind] || item.kind}</td>
+          <td>${item.score == null ? "—" : item.score}</td>
+          <td>${item.previous_score == null ? "—" : item.previous_score}</td>
+          <td><input type="text"></td>
+          <td><a href="${detail}">详情</a></td>
+          <td><button type="button">移除</button></td>
+        `;
+        tr.querySelector("input").value = item.note || "";
+        tr.querySelector("input").addEventListener("change", async (event) => {
+          await fetch("/stocks/watch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code: item.code, name: item.name, note: event.target.value }),
+          });
+        });
+        tr.querySelector("button").addEventListener("click", async () => {
+          await fetch(`/stocks/watch?code=${encodeURIComponent(item.code)}`, { method: "DELETE" });
+          load();
+        });
+        body.appendChild(tr);
+      }
+      if (!(payload.alerts || []).length) note.textContent += " 还没有自选股。";
+    }
+
+    const query = new URLSearchParams(location.search);
+    tradeDate.value = query.get("date") || "2026-12-18";
+    tradeDate.addEventListener("change", load);
+    load().catch(() => { note.textContent = "没有读到自选变化。"; });
+  </script>
+</body>
+</html>

@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>市场与板块</title>
+  <style>
+    :root { --paper:#eef3f1; --ink:#17211e; --quiet:#5c6b66; --line:#c9d5d0; --chosen:#17352c; --warn:#8d3d32; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: 16px; line-height: 1.55; }
+    main { width: min(72rem, calc(100% - 2rem)); margin: 2.5rem auto 4rem; }
+    h1 { margin: 0 0 0.35rem; font-size: 1.75rem; }
+    .lead, .note { color: var(--quiet); }
+    .warn { color: var(--warn); }
+    a { color: var(--chosen); }
+    input[type="date"] { border: 1px solid var(--line); background: #fff; font: inherit; padding: 0.4rem 0.5rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.8rem; background: #fff; }
+    th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 0.45rem 0.5rem; }
+    button { border: 1px solid var(--line); background: #fff; font: inherit; cursor: pointer; }
+    button.linkish { border: none; background: none; color: var(--chosen); text-decoration: underline; padding: 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>市场与板块</h1>
+    <p class="lead">按已保存的采集日看板块涨跌、样本数和高分股。<a href="/overview">市场概况</a> <a href="/">收盘研究</a></p>
+    <label for="trade-date">交易日</label>
+    <input id="trade-date" type="date">
+    <button id="collect" type="button">采集当日成分</button>
+    <p class="note" id="note">正在读取板块。</p>
+    <table>
+      <thead><tr><th>板块</th><th>涨跌</th><th>样本数</th><th>高分股</th><th>采集时间</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <h2 id="member-title">板块名单</h2>
+    <p class="note" id="member-note"></p>
+    <table>
+      <thead><tr><th>代码</th><th>名称</th><th>分数</th><th>详情</th></tr></thead>
+      <tbody id="members"></tbody>
+    </table>
+  </main>
+  <script>
+    const tradeDate = document.querySelector("#trade-date");
+    const note = document.querySelector("#note");
+    const rows = document.querySelector("#rows");
+    const members = document.querySelector("#members");
+    const query = new URLSearchParams(location.search);
+    tradeDate.value = query.get("date") || "2026-12-18";
+
+    async function load() {
+      history.replaceState(null, "", `/sectors?date=${encodeURIComponent(tradeDate.value)}`);
+      const payload = await fetch(`/stocks/sectors?date=${encodeURIComponent(tradeDate.value)}`).then((r) => r.json());
+      rows.replaceChildren();
+      members.replaceChildren();
+      if (payload.status !== "completed") {
+        note.textContent = payload.message || "没有板块成分。";
+        note.classList.add("warn");
+        return;
+      }
+      note.classList.remove("warn");
+      note.textContent = `${payload.trade_date} 来源 ${payload.source}，采集于 ${payload.collected_at}。`;
+      for (const item of payload.sectors || []) {
+        const tr = document.createElement("tr");
+        const high = document.createElement("button");
+        high.type = "button";
+        high.className = "linkish";
+        high.textContent = String(item.high_score_count);
+        high.addEventListener("click", () => loadMembers(item.sector_name));
+        tr.innerHTML = `<td>${item.sector_name}</td><td>${item.change_pct == null ? "—" : item.change_pct}</td><td>${item.sample_count}</td><td></td><td>${item.collected_at}</td>`;
+        tr.children[3].appendChild(high);
+        rows.appendChild(tr);
+      }
+    }
+
+    async function loadMembers(name) {
+      const payload = await fetch(`/stocks/sectors/members?date=${encodeURIComponent(tradeDate.value)}&name=${encodeURIComponent(name)}`).then((r) => r.json());
+      document.querySelector("#member-title").textContent = `${name} 名单`;
+      document.querySelector("#member-note").textContent = payload.counts_match
+        ? `高分数量 ${payload.high_score_count}，名单 ${payload.listed_high_score_count}，两边一致。`
+        : `高分数量 ${payload.high_score_count}，名单 ${payload.listed_high_score_count}。`;
+      members.replaceChildren();
+      for (const item of payload.high_score_members || []) {
+        const tr = document.createElement("tr");
+        const detail = `/detail?code=${item.code}&date=${payload.trade_date}&batch=${encodeURIComponent(item.batch_id || "")}&from=sectors`;
+        tr.innerHTML = `<td>${item.code}</td><td>${item.name || ""}</td><td>${item.score == null ? "—" : item.score}</td><td><a href="${detail}">详情</a></td>`;
+        members.appendChild(tr);
+      }
+    }
+
+    tradeDate.addEventListener("change", load);
+    document.querySelector("#collect").addEventListener("click", async () => {
+      note.textContent = "正在采集板块成分。";
+      await fetch(`/stocks/sectors/collect?date=${encodeURIComponent(tradeDate.value)}`, { method: "POST" });
+      load();
+    });
+    load().catch(() => {
+      note.textContent = "没有读到板块。";
+      note.classList.add("warn");
+    });
+  </script>
+</body>
+</html>

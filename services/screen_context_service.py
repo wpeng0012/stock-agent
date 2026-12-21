@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
 
 from services.event_classification_service import classify_event
+from services.financial_compare import financial_highlights
 from services.financial_period_service import (
     periodic_reports_from_records,
     refresh_newer_financials,
@@ -12,18 +13,6 @@ from tools.fundamental_tools import query_fundamentals
 
 
 CONTEXT_LIMIT = 10
-SUMMARY_FIELDS = ("roe", "revenue", "net_profit", "pe_ttm", "pb")
-SNAPSHOT_FIELDS = (
-    "industry",
-    "report_period",
-    "announcement_date",
-    "gross_margin",
-    "net_margin",
-    "net_profit_growth",
-    "liability_to_asset",
-    "current_ratio",
-    "cfo_to_revenue",
-)
 KEY_TITLE_MARKERS = ("减持股份结果", "发行股票预案")
 MAX_FIGURE_DOCUMENTS = 6
 
@@ -37,6 +26,7 @@ def attach_screen_context(
     announcement_fetcher: Optional[Callable[..., Dict[str, Any]]] = None,
     figure_reader: Optional[Callable[[str, str], Optional[str]]] = None,
     financial_refresher: Optional[Callable[..., Dict[str, Any]]] = None,
+    financial_compare: Optional[Callable[..., Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """给筛选前几名补财务摘要和公告要点。不改分数，也不改名单。"""
     if result.get("status") != "completed":
@@ -44,6 +34,7 @@ def attach_screen_context(
     stocks = result.get("stocks") or []
     end = as_of or result.get("data_as_of")
     query = fundamental_query or _local_fundamentals
+    compare = financial_compare or financial_highlights
     fetch = announcement_fetcher or _fetch_announcements
     read_figures = figure_reader or _read_key_figures
     refresh = financial_refresher or refresh_newer_financials
@@ -58,11 +49,13 @@ def attach_screen_context(
                 read_figures,
             )
             stock["filing_highlights"] = filings
-        summary = _financial_summary(stock, end, query)
+        local = _local_period(stock, end, query)
+        summary = _financial_summary(stock, end, compare, local)
         documents = (filings or {}).get("periodic_reports") or []
-        refreshed = refresh(str(stock.get("code") or ""), summary.get("report_period"), documents)
+        refreshed = refresh(str(stock.get("code") or ""), local.get("report_period"), documents)
         if refreshed.get("status") == "updated":
-            summary = _financial_summary(stock, end, query)
+            local = _local_period(stock, end, query)
+            summary = _financial_summary(stock, end, compare, local)
         summary["refresh_status"] = refreshed.get("status")
         if refreshed.get("message"):
             summary["refresh_message"] = refreshed.get("message")
@@ -80,7 +73,8 @@ def attach_screen_context(
 
 def reload_financial_summary(stock: Dict[str, Any], as_of: Optional[str]) -> Dict[str, Any]:
     """财务文件已经写入新报告期后，重新读取摘要。"""
-    return _financial_summary(stock, as_of, _local_fundamentals)
+    local = _local_period(stock, as_of, _local_fundamentals)
+    return _financial_summary(stock, as_of, financial_highlights, local)
 
 
 def _local_fundamentals(stock: str, as_of: Optional[str]) -> Dict[str, Any]:
@@ -91,7 +85,7 @@ def _local_fundamentals(stock: str, as_of: Optional[str]) -> Dict[str, Any]:
     )
 
 
-def _financial_summary(
+def _local_period(
     stock: Dict[str, Any],
     as_of: Optional[str],
     query: Callable[..., Dict[str, Any]],
@@ -104,20 +98,48 @@ def _financial_summary(
     if not isinstance(raw, dict):
         raw = {"status": "no_data", "message": "财务来源没有返回结构化结果"}
     snapshot = raw.get("snapshot") if isinstance(raw.get("snapshot"), dict) else {}
-    summary: Dict[str, Any] = {
-        "status": raw.get("status") or "no_data",
+    return {
         "report_period": snapshot.get("report_period") or raw.get("report_date"),
         "announcement_date": snapshot.get("announcement_date"),
+    }
+
+
+def _financial_summary(
+    stock: Dict[str, Any],
+    as_of: Optional[str],
+    compare: Callable[..., Dict[str, Any]],
+    local: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    code = str(stock.get("code") or "")
+    try:
+        comparison = compare(code, as_of=as_of)
+    except TypeError:
+        comparison = compare(code)
+    except Exception as exc:
+        comparison = {
+            "status": "failed",
+            "message": f"{type(exc).__name__}: {exc}",
+            "periods": [],
+            "gaps": [],
+        }
+    if not isinstance(comparison, dict):
+        comparison = {"status": "no_data", "message": "财务来源没有返回结构化结果", "periods": [], "gaps": []}
+    periods = list(comparison.get("periods") or [])
+    latest = periods[-1] if periods else {}
+    local = local or {}
+    summary: Dict[str, Any] = {
+        "status": comparison.get("status") or "no_data",
+        "report_period": latest.get("report_period") or local.get("report_period"),
+        "announcement_date": latest.get("announcement_date") or local.get("announcement_date"),
+        "periods": periods,
+        "gaps": list(comparison.get("gaps") or []),
+        "comparison": comparison,
         "score_impact": "财务数字不参与量化总分",
     }
-    for field in SUMMARY_FIELDS:
-        summary[field] = raw.get(field)
-    for field in SNAPSHOT_FIELDS:
-        if field in ("report_period", "announcement_date"):
-            continue
-        summary[field] = snapshot.get(field)
-    if summary["status"] == "no_data":
-        summary["message"] = raw.get("message") or "本地没有该股票的财务摘要"
+    if summary["status"] in {"no_data", "failed"}:
+        summary["message"] = comparison.get("message") or "近3年财务没有取到。"
+    elif comparison.get("message"):
+        summary["message"] = comparison.get("message")
     return summary
 
 

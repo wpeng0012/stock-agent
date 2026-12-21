@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>个股详情</title>
+  <style>
+    :root {
+      --paper: #eef3f1;
+      --ink: #17211e;
+      --quiet: #5c6b66;
+      --line: #c9d5d0;
+      --chosen: #17352c;
+      --warn: #8d3d32;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif;
+      font-size: 16px;
+      line-height: 1.55;
+    }
+    main {
+      width: min(68rem, calc(100% - 2rem));
+      margin: 2.5rem auto 4rem;
+    }
+    h1 { margin: 0 0 0.35rem; font-size: 1.75rem; font-weight: 650; }
+    h2 { margin: 1.6rem 0 0.5rem; font-size: 1.15rem; }
+    .lead, .note { color: var(--quiet); }
+    .lead { margin: 0 0 1rem; }
+    .note { margin: 0.45rem 0 0; font-size: 0.9rem; }
+    .warn { color: var(--warn); }
+    a { color: var(--chosen); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 0.6rem;
+      background: #fff;
+    }
+    th, td {
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      padding: 0.45rem 0.5rem;
+      vertical-align: top;
+    }
+    canvas {
+      width: 100%;
+      height: 220px;
+      background: #fff;
+      border: 1px solid var(--line);
+      margin-top: 0.5rem;
+    }
+    ul { margin: 0.4rem 0 0; padding-left: 1.2rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1 id="title">个股详情</h1>
+    <p class="lead" id="lead">正在读取信号日详情。</p>
+    <p class="note"><a id="back" href="/validation">返回策略验证列表</a></p>
+    <p class="note">
+      <button id="watch-add" type="button">加入自选</button>
+      <button id="watch-remove" type="button">移出自选</button>
+      <input id="watch-note" type="text" placeholder="备注">
+      <button id="watch-save" type="button">保存备注</button>
+      <a id="watch-back" href="/watch">自选变化</a>
+    </p>
+    <p class="note" id="status"></p>
+
+    <h2>当日评分依据</h2>
+    <p class="note" id="score-line"></p>
+    <table>
+      <thead>
+        <tr><th>项目</th><th>信号日</th><th>上一交易日</th></tr>
+      </thead>
+      <tbody id="score-table"></tbody>
+    </table>
+    <ul id="reasons"></ul>
+
+    <h2>公告时间轴</h2>
+    <p class="note" id="timeline-note"></p>
+    <table>
+      <thead><tr><th>披露日期</th><th>类型</th><th>阶段</th><th>标题</th><th>金额</th><th>数量</th><th>原文日期</th><th>原文</th></tr></thead>
+      <tbody id="timeline"></tbody>
+    </table>
+    <p class="note">
+      观察理由 <input id="note-reason" type="text">
+      风险 <input id="note-risk" type="text">
+      <button id="note-save" type="button">写入研究记录</button>
+      <a href="/notes">研究记录</a>
+    </p>
+
+    <h2>当时可见的财务</h2>
+    <p class="note" id="finance-note"></p>
+    <table>
+      <thead><tr><th>报告期</th><th>公告日期</th><th>版本</th><th>要点</th><th>原文</th></tr></thead>
+      <tbody id="finance"></tbody>
+    </table>
+    <ul id="finance-gaps"></ul>
+
+    <h2>价格与评分走势</h2>
+    <p class="note" id="chart-note">走势截止到所选信号日。缺行情或无评分处断开。</p>
+    <canvas id="price-chart" width="960" height="220"></canvas>
+    <canvas id="amount-chart" width="960" height="180"></canvas>
+    <canvas id="score-chart" width="960" height="220"></canvas>
+
+    <h2>信号后表现</h2>
+    <p class="note" id="after-note"></p>
+    <table>
+      <thead>
+        <tr><th>日期</th><th>开盘价</th><th>收盘价</th><th>成交额</th></tr>
+      </thead>
+      <tbody id="after"></tbody>
+    </table>
+  </main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const code = params.get("code") || "";
+    const date = params.get("date") || "";
+    const batch = params.get("batch") || "";
+    const group = params.get("group") || "";
+    const horizon = params.get("horizon") || "5";
+    const listDate = params.get("list_date") || "";
+    const fromPage = params.get("from") || "";
+
+    function backHref() {
+      if (fromPage === "overview") return `/overview?date=${encodeURIComponent(date)}`;
+      if (fromPage === "watch") return `/watch?date=${encodeURIComponent(date)}`;
+      if (fromPage === "report") return `/report?date=${encodeURIComponent(date)}`;
+      if (fromPage === "sectors") return `/sectors?date=${encodeURIComponent(date)}`;
+      if (fromPage === "strategy") return `/strategy`;
+      const search = new URLSearchParams();
+      if (group) search.set("group", group);
+      if (horizon) search.set("horizon", horizon);
+      if (listDate) search.set("date", listDate);
+      const query = search.toString();
+      return query ? `/validation?${query}` : "/validation";
+    }
+
+    function text(value) {
+      return value == null || value === "" ? "—" : String(value);
+    }
+
+    function pct(value) {
+      if (value == null) return "—";
+      return `${(value * 100).toFixed(2)}%`;
+    }
+
+    function drawChart(canvas, points, series) {
+      const ctx = canvas.getContext("2d");
+      const width = canvas.width;
+      const height = canvas.height;
+      ctx.clearRect(0, 0, width, height);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+      if (!points.length) {
+        ctx.fillStyle = "#5c6b66";
+        ctx.fillText("没有可画的点", 16, 28);
+        return;
+      }
+      const pad = { left: 48, right: 16, top: 16, bottom: 28 };
+      const values = [];
+      for (const item of points) {
+        for (const line of series) {
+          if (item[line.key] != null) values.push(item[line.key]);
+        }
+      }
+      if (!values.length) {
+        ctx.fillStyle = "#5c6b66";
+        ctx.fillText("这一段没有数值", 16, 28);
+        return;
+      }
+      const min = Math.min(...values);
+      const max = Math.max(...values);
+      const span = max === min ? 1 : max - min;
+      const innerW = width - pad.left - pad.right;
+      const innerH = height - pad.top - pad.bottom;
+      const xAt = (index) => pad.left + (points.length === 1 ? innerW / 2 : innerW * index / (points.length - 1));
+      const yAt = (value) => pad.top + innerH * (1 - (value - min) / span);
+      ctx.strokeStyle = "#c9d5d0";
+      ctx.beginPath();
+      ctx.moveTo(pad.left, pad.top);
+      ctx.lineTo(pad.left, height - pad.bottom);
+      ctx.lineTo(width - pad.right, height - pad.bottom);
+      ctx.stroke();
+      ctx.fillStyle = "#5c6b66";
+      ctx.font = "12px sans-serif";
+      ctx.fillText(max.toFixed(2), 4, pad.top + 10);
+      ctx.fillText(min.toFixed(2), 4, height - pad.bottom);
+      ctx.fillText(points[0].date, pad.left, height - 8);
+      ctx.fillText(points[points.length - 1].date, width - 110, height - 8);
+      for (const line of series) {
+        ctx.strokeStyle = line.color;
+        ctx.beginPath();
+        let drawing = false;
+        points.forEach((item, index) => {
+          const value = item[line.key];
+          if (value == null) {
+            drawing = false;
+            return;
+          }
+          const x = xAt(index);
+          const y = yAt(value);
+          if (!drawing) {
+            ctx.moveTo(x, y);
+            drawing = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        });
+        ctx.stroke();
+      }
+      let legendX = pad.left;
+      for (const line of series) {
+        ctx.fillStyle = line.color;
+        ctx.fillText(line.label, legendX, 14);
+        legendX += 70;
+      }
+    }
+
+    async function load() {
+      document.querySelector("#back").href = backHref();
+      document.querySelector("#back").textContent = fromPage === "overview"
+        ? "返回市场概况"
+        : fromPage === "watch" ? "返回自选变化"
+        : fromPage === "report" ? "返回收盘日报"
+        : fromPage === "sectors" ? "返回板块"
+        : fromPage === "strategy" ? "返回策略版本" : "返回策略验证列表";
+      document.querySelector("#watch-back").href = `/watch?date=${encodeURIComponent(date)}`;
+      if (!code || !date) {
+        document.querySelector("#lead").textContent = "缺少股票代码或信号日。";
+        return;
+      }
+      const search = new URLSearchParams({ code, date, horizon });
+      if (batch) search.set("batch_id", batch);
+      if (group) search.set("group", group);
+      const payload = await fetch(`/stocks/stock-detail?${search}`).then((r) => r.json());
+      if (payload.status !== "completed") {
+        document.querySelector("#lead").textContent = payload.message || "没有读到详情。";
+        document.querySelector("#lead").classList.add("warn");
+        return;
+      }
+      document.querySelector("#title").textContent = `${payload.code} ${payload.name || ""}`;
+      document.querySelector("#lead").textContent = (
+        `详情停在信号日 ${payload.trade_date}。快照批次 ${payload.batch_id}。`
+        + (payload.group_label ? ` 分组 ${payload.group_label}。` : "")
+      );
+      const breakdown = payload.score_breakdown || {};
+      document.querySelector("#score-line").textContent = (
+        `总分 ${text(payload.score)}/${payload.score_total_max}。`
+        + `成交额 ${text(breakdown.amount)}/40，换手 ${text(breakdown.turnover)}/30，趋势 ${text(breakdown.trend)}/30。`
+        + ` ${payload.score_rule}`
+      );
+      const previous = payload.previous || {};
+      const prevBreak = previous.score_breakdown || {};
+      const factors = payload.factors || {};
+      const prevFactors = previous.factors || {};
+      const rows = [
+        ["总分", payload.score, previous.score],
+        ["成交额分", breakdown.amount, prevBreak.amount],
+        ["换手分", breakdown.turnover, prevBreak.turnover],
+        ["趋势分", breakdown.trend, prevBreak.trend],
+        ["收盘价", factors.close, prevFactors.close],
+        ["成交额倍数", factors.amount_ratio_1d, prevFactors.amount_ratio_1d],
+        ["5日平均换手", factors.turnover_ma5, prevFactors.turnover_ma5],
+        ["MA10", factors.ma10, prevFactors.ma10],
+        ["MA20", factors.ma20, prevFactors.ma20],
+      ];
+      const table = document.querySelector("#score-table");
+      table.replaceChildren();
+      for (const row of rows) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${row[0]}</td><td>${text(row[1])}</td><td>${text(row[2])}</td>`;
+        table.appendChild(tr);
+      }
+      const reasons = document.querySelector("#reasons");
+      reasons.replaceChildren();
+      for (const item of (payload.membership || {}).reasons || []) {
+        const li = document.createElement("li");
+        li.textContent = item;
+        reasons.appendChild(li);
+      }
+      const timeline = payload.timeline || {};
+      document.querySelector("#timeline-note").textContent = timeline.message
+        || `截止 ${timeline.as_of || payload.trade_date}，共 ${(timeline.events || []).length} 条。同一地址只保留一条。`;
+      const timelineBody = document.querySelector("#timeline");
+      timelineBody.replaceChildren();
+      const stageLabels = { plan: "计划", implement: "实施", result: "结果", disclose: "披露" };
+      for (const item of timeline.events || []) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${item.published_at}</td><td>${item.event_type}</td><td>${stageLabels[item.stage] || item.stage}</td><td></td><td>${text(item.amount_text)}</td><td>${text(item.quantity_text)}</td><td>${text(item.event_date)}</td><td></td>`;
+        tr.children[3].textContent = item.title || "";
+        if (item.source_url) {
+          const link = document.createElement("a");
+          link.href = item.source_url;
+          link.target = "_blank";
+          link.rel = "noreferrer";
+          link.textContent = "原文";
+          tr.children[7].appendChild(link);
+        }
+        timelineBody.appendChild(tr);
+      }
+      if (!(timeline.events || []).length) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td colspan="8">这一截止日之前没有已保存的公告事件。</td>`;
+        timelineBody.appendChild(tr);
+      }
+      const financials = payload.financials || {};
+      document.querySelector("#finance-note").textContent = financials.as_of
+        ? `按公告日期判断 ${financials.as_of} 当时可见的财务。`
+        : "未指定截止日。";
+      const finance = document.querySelector("#finance");
+      finance.replaceChildren();
+      for (const item of financials.periods || []) {
+        const tr = document.createElement("tr");
+        const version = item.version_kind === "correction" ? "更正" : (item.version_kind ? "首次" : "—");
+        tr.innerHTML = `<td>${item.title}</td><td>${text(item.announcement_date)}</td><td>${version}</td><td></td><td></td>`;
+        tr.children[3].textContent = item.text || "";
+        const source = document.createElement("td");
+        const figures = item.figures || [];
+        if (item.source_url) {
+          const link = document.createElement("a");
+          link.href = item.source_url;
+          link.target = "_blank";
+          link.rel = "noreferrer";
+          link.textContent = item.source_title || "原文";
+          source.appendChild(link);
+        }
+        for (const figure of figures) {
+          const line = document.createElement("div");
+          const href = figure.pdf_url || figure.source_url || item.source_url;
+          if (href) {
+            const link = document.createElement("a");
+            link.href = href;
+            link.target = "_blank";
+            link.rel = "noreferrer";
+            const pages = String(figure.evidence_pages || figure.pdf_page || "?").replace(",", "-");
+            link.textContent = `${figure.indicator_name || figure.metric} ${figure.column_name || ""} ${figure.raw_value || ""} ${figure.unit || "元"} 第${pages}页`;
+            line.appendChild(link);
+          } else {
+            line.textContent = `${figure.indicator_name || figure.metric} ${figure.raw_value || ""}`;
+          }
+          source.appendChild(line);
+        }
+        tr.replaceChild(source, tr.children[4]);
+        finance.appendChild(tr);
+      }
+      const financeGaps = document.querySelector("#finance-gaps");
+      financeGaps.replaceChildren();
+      const gaps = [...(financials.gaps || [])];
+      if (!(financials.periods || []).length && !gaps.length) {
+        gaps.push(financials.message || "近3年财务没有取到。");
+      }
+      for (const item of gaps) {
+        const li = document.createElement("li");
+        const text = String(item);
+        const urlMatch = text.match(/https?:\/\/[^\s；]+/);
+        if (urlMatch) {
+          li.appendChild(document.createTextNode(text.slice(0, urlMatch.index)));
+          const link = document.createElement("a");
+          link.href = urlMatch[0];
+          link.target = "_blank";
+          link.rel = "noreferrer";
+          link.textContent = urlMatch[0];
+          li.appendChild(link);
+          if (text.slice(urlMatch.index + urlMatch[0].length)) {
+            li.appendChild(document.createTextNode(text.slice(urlMatch.index + urlMatch[0].length)));
+          }
+        } else {
+          li.textContent = item;
+        }
+        financeGaps.appendChild(li);
+      }
+      for (const item of payload.disclosures || []) {
+        const li = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = item.source_url;
+        link.target = "_blank";
+        link.rel = "noreferrer";
+        link.textContent = `${item.report_period} ${item.version_kind === "correction" ? "更正" : "首次"} ${item.title} ${item.published_at}`;
+        li.appendChild(link);
+        financeGaps.appendChild(li);
+      }
+      const points = (payload.chart || {}).points || [];
+      document.querySelector("#chart-note").textContent = (
+        `走势截止到 ${payload.chart_end}。同一天详情分数 ${text(payload.score)}，`
+        + `图上分数 ${text((payload.score_match || {}).chart)}。缺行情或无评分显示断点。`
+      );
+      drawChart(document.querySelector("#price-chart"), points, [
+        { key: "close", label: "收盘", color: "#17352c" },
+        { key: "ma10", label: "MA10", color: "#3d6b8d" },
+        { key: "ma20", label: "MA20", color: "#8d3d32" },
+      ]);
+      drawChart(document.querySelector("#amount-chart"), points, [
+        { key: "amount", label: "成交额", color: "#3d6b8d" },
+      ]);
+      drawChart(document.querySelector("#score-chart"), points, [
+        { key: "score", label: "总分", color: "#17352c" },
+        { key: "score_amount", label: "成交额", color: "#3d6b8d" },
+        { key: "score_turnover", label: "换手", color: "#8d6b32" },
+        { key: "score_trend", label: "趋势", color: "#8d3d32" },
+      ]);
+      const after = payload.after_signal || {};
+      const sample = payload.sample_return || {};
+      document.querySelector("#after-note").textContent = (
+        `观察区间 ${after.start_date || ""} 至 ${after.end_date || ""}。`
+        + `${payload.metric_name} ${pct(sample.interval_return)}。`
+        + (sample.exclusion_reason ? ` 排除原因 ${sample.exclusion_reason}。` : "")
+        + ` ${after.note || ""}`
+      );
+      const afterBody = document.querySelector("#after");
+      afterBody.replaceChildren();
+      for (const item of after.prices || []) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${item.date}</td><td>${text(item.open)}</td><td>${text(item.close)}</td><td>${text(item.amount)}</td>`;
+        afterBody.appendChild(tr);
+      }
+      if (!(after.prices || []).length) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td colspan="4">观察期内没有本地价格，收益留空。</td>`;
+        afterBody.appendChild(tr);
+      }
+    }
+
+    async function saveWatch(extra) {
+      const body = { code, name: document.querySelector("#title").textContent, ...extra };
+      await fetch("/stocks/watch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    }
+    document.querySelector("#watch-add").addEventListener("click", () => saveWatch({}));
+    document.querySelector("#watch-save").addEventListener("click", () => saveWatch({
+      note: document.querySelector("#watch-note").value,
+    }));
+    document.querySelector("#watch-remove").addEventListener("click", async () => {
+      await fetch(`/stocks/watch?code=${encodeURIComponent(code)}`, { method: "DELETE" });
+    });
+    document.querySelector("#note-save").addEventListener("click", async () => {
+      await fetch("/stocks/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code,
+          trade_date: date,
+          batch_id: batch || null,
+          strategy_version: "v1",
+          reason: document.querySelector("#note-reason").value,
+          risk: document.querySelector("#note-risk").value,
+        }),
+      });
+    });
+
+    load().catch(() => {
+      document.querySelector("#lead").textContent = "没有读到个股详情。";
+      document.querySelector("#lead").classList.add("warn");
+    });
+  </script>
+</body>
+</html>

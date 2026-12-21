@@ -124,8 +124,11 @@ def _is_restatement(shown: float, original: float, scale: float) -> bool:
     target = original / scale
     if target <= 0:
         return False
+    tolerance = max(1e-6, abs(target) * 1e-8)
+    if abs(shown - target) <= tolerance:
+        return True
     for digits in range(0, 5):
-        if abs(shown - round(target, digits)) < 1e-6:
+        if abs(shown - round(target, digits)) <= tolerance:
             return True
     return False
 
@@ -206,6 +209,57 @@ def _chunks(summary: str) -> List[str]:
         if start < len(line) or not found:
             chunks.append(line[start:])
     return chunks
+
+
+_TOTAL_SCORE = re.compile(r"(\d+(?:\.\d+)?)\s*/\s*100")
+
+
+def official_total_scores(calls: Iterable[Dict[str, Any]]) -> List[int]:
+    """工具结果里的行情总分。模型文字里多写的总分对照这份名单删除。"""
+    found: List[int] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            score = value.get("score")
+            if _is_official_total(score) and (
+                "score_breakdown" in value or value.get("score_source") == "market"
+            ):
+                number = int(score)
+                if number not in found:
+                    found.append(number)
+            for nested in value.values():
+                walk(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                walk(nested)
+
+    for call in calls or []:
+        if isinstance(call, dict):
+            walk(call.get("result"))
+    return found
+
+
+def strip_extra_scores(summary: str, calls: Iterable[Dict[str, Any]]) -> str:
+    """删掉不是行情总分的「xx/100」。分项满分和成交额、换手、趋势分母不动。"""
+    allowed = set(official_total_scores(calls))
+    if not summary or not allowed:
+        return summary or ""
+
+    def replace(match: re.Match) -> str:
+        shown = float(match.group(1))
+        if shown.is_integer() and int(shown) in allowed:
+            return match.group(0)
+        return ""
+
+    return _tidy(_TOTAL_SCORE.sub(replace, summary))
+
+
+def _is_official_total(score: Any) -> bool:
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return False
+    if isinstance(score, float) and not score.is_integer():
+        return False
+    return 0 <= int(score) <= 100
 
 
 def _tidy(text: str) -> str:
